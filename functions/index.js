@@ -2075,6 +2075,16 @@ function buildICS(events) {
     'PRODID:-//BiBi-Schedule//ZH-TW',
     'X-WR-CALNAME:BiBi 行事曆',
     'X-WR-TIMEZONE:Asia/Taipei',
+    // 有些客戶端 (Apple / Outlook) 需要 VTIMEZONE 定義才認得 TZID=Asia/Taipei
+    'BEGIN:VTIMEZONE',
+    'TZID:Asia/Taipei',
+    'BEGIN:STANDARD',
+    'DTSTART:19700101T000000',
+    'TZOFFSETFROM:+0800',
+    'TZOFFSETTO:+0800',
+    'TZNAME:CST',
+    'END:STANDARD',
+    'END:VTIMEZONE',
   ];
   for (const e of events) {
     if (!e.title || !e.startDate) continue;
@@ -2134,7 +2144,9 @@ async function tryExportICS(client, ev, text) {
       queryStr = `&start=${formatDateTW(range.start)}&days=${range.days}`;
     }
   }
-  const url = `https://exportical-${process.env.FUNCTION_REGION || 'asia-east1'}-${APP_ID}.cloudfunctions.net/exportIcal?uid=${targetUid}&token=${token}${queryStr}`;
+  // 正確格式：https://<region>-<project>.cloudfunctions.net/<functionName>
+  // (舊的 exportical-<region>-<project> 主機名稱不存在，會回 404)
+  const url = `https://asia-east1-${APP_ID}.cloudfunctions.net/exportIcal?uid=${targetUid}&token=${token}${queryStr}`;
   return safeReply(client, ev.replyToken, withQuickReply({
     type: 'text',
     text:
