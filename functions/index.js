@@ -5953,13 +5953,16 @@ exports.exportIcal = onRequest(
       const todayStr = formatDateTW(new Date());
       const rangeStart = startStr || todayStr;
       const rangeEnd = days ? addDaysStr(rangeStart, days) : addDaysStr(todayStr, 365 * 2);
+      // 只讀還沒結束的行程（endDate >= rangeStart），已經結束的過去行程不讀，
+      // 省 Firestore 讀取次數（行事曆被聊天室／Google 日曆定期同步時，過去行程會越積越多）。
+      // 單一欄位不等式用自動索引即可，不需要另建複合索引；開始日太遠的在下面過濾。
       const eventsSnap = await db().collection('artifacts').doc(APP_ID)
         .collection('users').doc(uid).collection('bibi_events')
-        .where('startDate', '<=', rangeEnd).get();
+        .where('endDate', '>=', rangeStart).get();
       const events = [];
       eventsSnap.forEach((d) => {
         const e = d.data();
-        if (!e.endDate || e.endDate < rangeStart) return;
+        if (!e.startDate || e.startDate > rangeEnd) return;
         events.push({ _eventId: d.id, ...e });
       });
       const ics = buildICS(events);
