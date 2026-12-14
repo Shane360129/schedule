@@ -42,8 +42,8 @@ try {
   db = getFirestore(app);
 }
 const appId = 'schdule-f5cda';
-// iCal 訂閱 endpoint (Cloud Function exportIcal)，跟 LINE「匯出」用的是同一個網址
-const ICAL_ENDPOINT = `https://asia-east1-${appId}.cloudfunctions.net/exportIcal`;
+// 取得 iCal 訂閱網址的 endpoint (Cloud Function icalLink)，拿到的跟 LINE「匯出」是同一組
+const ICAL_LINK_ENDPOINT = `https://asia-east1-${appId}.cloudfunctions.net/icalLink`;
 
 // --- Helper: Haptic Feedback ---
 const triggerHaptic = () => {
@@ -923,44 +923,38 @@ const App = () => {
   };
 
   // === 訂閱到我的日曆 (iCal) ===
-  // token 存在 bibi_settings/export，跟 LINE「匯出」共用；LINE「重設匯出連結」換掉後這裡也會跟著變
-  const [icalToken, setIcalToken] = useState(null); // null=讀取中, ''=還沒產生
+  // 訂閱網址由伺服器發，只帶一組隨機 token、不帶裝置 ID：知道 ID 的人能讀寫整本行事曆，
+  // 所以 ID 不能出現在會貼到別處的網址裡。跟 LINE「匯出」是同一組，LINE「重設匯出連結」會一起換掉。
+  const [icalHttpsUrl, setIcalHttpsUrl] = useState('');
   const [icalBusy, setIcalBusy] = useState(false);
   // 用已儲存的帳號 (切換帳號會 reload)，不用輸入框裡還沒按「切換帳號」的值
   const icalTargetUid = safeStorage.getItem('bibi_custom_uid') || user?.uid || '';
-  useEffect(() => {
-    if (!isSettingsModalOpen || !icalTargetUid) return;
-    let cancelled = false;
-    setIcalToken(null);
-    getDoc(doc(db, 'artifacts', appId, 'users', icalTargetUid, 'bibi_settings', 'export'))
-      .then((snap) => { if (!cancelled) setIcalToken((snap.exists() && snap.data().icalToken) || ''); })
-      .catch(() => { if (!cancelled) setIcalToken(''); });
-    return () => { cancelled = true; };
-  }, [isSettingsModalOpen, icalTargetUid]);
+  // 關掉設定就丟掉：下次打開重新取得，在 LINE 重設之後不會留著舊網址
+  useEffect(() => { if (!isSettingsModalOpen) setIcalHttpsUrl(''); }, [isSettingsModalOpen]);
 
-  const icalHttpsUrl = icalToken
-    ? `${ICAL_ENDPOINT}?uid=${encodeURIComponent(icalTargetUid)}&token=${encodeURIComponent(icalToken)}`
-    : '';
   const icalWebcalUrl = icalHttpsUrl.replace(/^https:\/\//, 'webcal://');
   const icalGoogleUrl = icalWebcalUrl
     ? `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(icalWebcalUrl)}`
     : '';
 
-  const handleCreateIcalLink = async () => {
-    if (!icalTargetUid) { addToast('尚未登入，請重新整理頁面', 'error'); return; }
+  const handleGetIcalLink = async () => {
+    if (!user || !icalTargetUid) { addToast('尚未登入，請重新整理頁面', 'error'); return; }
     setIcalBusy(true);
     try {
-      const ref = doc(db, 'artifacts', appId, 'users', icalTargetUid, 'bibi_settings', 'export');
-      // 再讀一次，避免剛好在 LINE 產生過而被覆蓋
-      const snap = await getDoc(ref);
-      let token = snap.exists() ? snap.data().icalToken : null;
-      if (!token) {
-        token = crypto.randomUUID();
-        await setDoc(ref, { icalToken: token, tokenCreatedAt: serverTimestamp() }, { merge: true });
+      const idToken = await user.getIdToken();
+      const resp = await fetch(ICAL_LINK_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({ uid: icalTargetUid }),
+      });
+      const data = resp.ok ? await resp.json() : null;
+      if (!data || typeof data.url !== 'string' || !data.url.startsWith('https://')) {
+        throw new Error(`icalLink HTTP ${resp.status}`);
       }
-      setIcalToken(token);
+      setIcalHttpsUrl(data.url);
     } catch (e) {
-      addToast('產生訂閱連結失敗', 'error');
+      console.error('iCal link error:', e);
+      addToast('取得訂閱連結失敗，請稍後再試', 'error');
     } finally {
       setIcalBusy(false);
     }
@@ -2124,18 +2118,14 @@ const App = () => {
                   <p className="text-[11px] leading-snug" style={{ color: theme.colors.secondaryText }}>
                     把行程同步到 Google / iPhone 日曆，包含過去 90 天與未來 2 年，之後新增的行程也會自動更新。
                   </p>
-                  {icalToken === null ? (
-                    <div className="w-full py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-2" style={{ color: theme.colors.secondaryText, backgroundColor: theme.colors.gridHeaderBg }}>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" /> 讀取中…
-                    </div>
-                  ) : !icalToken ? (
+                  {!icalHttpsUrl ? (
                     <button
-                      onClick={handleCreateIcalLink}
+                      onClick={handleGetIcalLink}
                       disabled={icalBusy}
                       className="w-full py-2 text-xs font-bold rounded-lg active:scale-95 transition-transform shadow-sm flex items-center justify-center gap-2 disabled:opacity-60"
                       style={{ backgroundColor: theme.colors.accent, color: theme.colors.onAccent }}
                     >
-                      {icalBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} 產生訂閱連結
+                      {icalBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} 取得訂閱連結
                     </button>
                   ) : (
                     <>

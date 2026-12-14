@@ -49,6 +49,10 @@ service cloud.firestore {
     match /artifacts/schdule-f5cda/webhook_dedup/{id} {
       allow read, write: if false;
     }
+    // iCal 匯出 token → 裝置 ID 的對照。前端讀得到的話，拿到匯出網址的人就能查出 ID
+    match /artifacts/schdule-f5cda/ical_tokens/{token} {
+      allow read, write: if false;
+    }
     match /artifacts/schdule-f5cda/ai_rate_limit/{id} {
       allow read, write: if false;
     }
