@@ -21,6 +21,11 @@ jobs:
         working-directory: ./functions
         run: npm ci
 
+      # .ics 匯出格式有 CIM 聊天室在讀，測試沒過就不部署
+      - name: Test
+        working-directory: ./functions
+        run: npm test
+
       - id: auth
         uses: google-github-actions/auth@v2
         with:

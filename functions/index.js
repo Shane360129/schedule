@@ -9,6 +9,7 @@ const { defineSecret } = require('firebase-functions/params');
 const { setGlobalOptions } = require('firebase-functions/v2');
 const admin = require('firebase-admin');
 const line = require('@line/bot-sdk');
+const { buildICS } = require('./ical');
 
 admin.initializeApp();
 setGlobalOptions({ region: 'asia-east1', maxInstances: 10 });
@@ -2065,114 +2066,6 @@ async function tryDelayedReminder(client, ev, text) {
     type: 'text',
     text: `⏰ ${minutes >= 60 ? `${Math.floor(minutes / 60)} 小時 ${minutes % 60} 分後` : `${minutes} 分鐘後`} (${hh}:${mm}) 提醒你：\n　${reminderText}`,
   }));
-}
-
-// iCal 文字跳脫 (RFC 5545 §3.3.11)：保留逗號、分號、換行，而不是換成空格
-function icsEscape(str) {
-  return String(str)
-    .replace(/\\/g, '\\\\')
-    .replace(/;/g, '\\;')
-    .replace(/,/g, '\\,')
-    .replace(/\r\n|\r|\n/g, '\\n');
-}
-
-// iCal 每行最多 75 bytes (UTF-8)，超過要折行：CRLF + 一個空白 (RFC 5545 §3.1)
-// 中文一個字 3 bytes，標題稍長就會超過；以字元為單位切，避免把一個中文字切成兩半
-function icsFold(line) {
-  if (Buffer.byteLength(line, 'utf8') <= 75) return line;
-  const parts = [];
-  let cur = '';
-  let curBytes = 0;
-  let limit = 75;
-  for (const ch of line) {
-    const b = Buffer.byteLength(ch, 'utf8');
-    if (curBytes + b > limit) {
-      parts.push(cur);
-      cur = '';
-      curBytes = 0;
-      limit = 74; // 續行開頭的空白也算 1 byte
-    }
-    cur += ch;
-    curBytes += b;
-  }
-  parts.push(cur);
-  return parts.join('\r\n ');
-}
-
-// 匯出的預設提醒：有時間的行程 → 開始前 30 分鐘；整天的行程 → 當天早上 9:00
-const ICAL_ALARM_MINUTES_BEFORE = 30;
-const ICAL_ALLDAY_ALARM_HOUR = 9;
-
-function icsAlarm(trigger, title) {
-  return [
-    'BEGIN:VALARM',
-    'ACTION:DISPLAY',
-    `TRIGGER:${trigger}`,
-    `DESCRIPTION:${icsEscape(title)}`,
-    'END:VALARM',
-  ];
-}
-
-// 產出 iCal 格式 .ics 字串
-// roles：{ role1, role2 }，用來把 eventType (me / partner / common) 轉成「小美 / 阿明 / 共同」
-function buildICS(events, roles) {
-  const lines = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//BiBi-Schedule//ZH-TW',
-    'X-WR-CALNAME:BiBi 行事曆',
-    'X-WR-TIMEZONE:Asia/Taipei',
-    // 建議訂閱端每小時更新 (Apple / Outlook 會參考，Google 依自己的排程)
-    'REFRESH-INTERVAL;VALUE=DURATION:PT1H',
-    'X-PUBLISHED-TTL:PT1H',
-    // 有些客戶端 (Apple / Outlook) 需要 VTIMEZONE 定義才認得 TZID=Asia/Taipei
-    'BEGIN:VTIMEZONE',
-    'TZID:Asia/Taipei',
-    'BEGIN:STANDARD',
-    'DTSTART:19700101T000000',
-    'TZOFFSETFROM:+0800',
-    'TZOFFSETTO:+0800',
-    'TZNAME:CST',
-    'END:STANDARD',
-    'END:VTIMEZONE',
-  ];
-  for (const e of events) {
-    if (!e.title || !e.startDate) continue;
-    // 已取消 (「取消」指令標記 status='cancelled') 的行程不匯出；
-    // 訂閱的日曆下次更新時就會自動把它拿掉
-    if (e.status === 'cancelled') continue;
-    const uid = `${e._eventId || Math.random().toString(36).slice(2)}@bibi-schedule`;
-    const dtstamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
-    lines.push('BEGIN:VEVENT');
-    lines.push(`UID:${uid}`);
-    lines.push(`DTSTAMP:${dtstamp}`);
-    // 誰的行程：標題前加【名字】(Google 不支援分類，這樣每個 App 都看得到)，並寫進 CATEGORIES
-    const owner = computeOwnerLabel(e.eventType, roles);
-    const summary = e.eventType === 'me' || e.eventType === 'partner' ? `【${owner}】${e.title}` : e.title;
-    lines.push(`SUMMARY:${icsEscape(summary)}`);
-    lines.push(`CATEGORIES:${icsEscape(owner)}`);
-    if (e.description) {
-      // 先截斷再跳脫，避免把跳脫用的反斜線切掉
-      lines.push(`DESCRIPTION:${icsEscape(String(e.description).slice(0, 500))}`);
-    }
-    if (e.isAllDay) {
-      const dtStart = e.startDate.replace(/-/g, '');
-      // iCal DTEND 是 exclusive，要 +1 天
-      const endNext = addDaysStr(e.endDate || e.startDate, 1).replace(/-/g, '');
-      lines.push(`DTSTART;VALUE=DATE:${dtStart}`);
-      lines.push(`DTEND;VALUE=DATE:${endNext}`);
-      lines.push(...icsAlarm(`PT${ICAL_ALLDAY_ALARM_HOUR}H`, summary));
-    } else {
-      const dtStart = `${e.startDate.replace(/-/g, '')}T${(e.startTime || '09:00').replace(':', '')}00`;
-      const dtEnd = `${(e.endDate || e.startDate).replace(/-/g, '')}T${(e.endTime || '10:00').replace(':', '')}00`;
-      lines.push(`DTSTART;TZID=Asia/Taipei:${dtStart}`);
-      lines.push(`DTEND;TZID=Asia/Taipei:${dtEnd}`);
-      lines.push(...icsAlarm(`-PT${ICAL_ALARM_MINUTES_BEFORE}M`, summary));
-    }
-    lines.push('END:VEVENT');
-  }
-  lines.push('END:VCALENDAR');
-  return lines.map(icsFold).join('\r\n') + '\r\n';
 }
 
 // 匯出指令：產生 .ics 下載 URL (用 token 防別人偷拿)
@@ -6160,7 +6053,8 @@ exports.exportIcal = onRequest(
         if ((e.endDate || e.startDate) < rangeStart) return;
         events.push({ _eventId: d.id, ...e });
       });
-      const ics = buildICS(events, await getRoleSettings(uid));
+      const roles = await getRoleSettings(uid);
+      const ics = buildICS(events, { ownerLabelOf: (e) => computeOwnerLabel(e.eventType, roles) });
       res.set('Content-Type', 'text/calendar; charset=utf-8');
       res.set('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="bibi-schedule.ics"`);
       // 讓訂閱的日曆 App 知道建議多久更新一次 (Google 不一定照做)
