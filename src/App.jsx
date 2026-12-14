@@ -42,6 +42,8 @@ try {
   db = getFirestore(app);
 }
 const appId = 'schdule-f5cda';
+// iCal 訂閱 endpoint (Cloud Function exportIcal)，跟 LINE「匯出」用的是同一個網址
+const ICAL_ENDPOINT = `https://asia-east1-${appId}.cloudfunctions.net/exportIcal`;
 
 // --- Helper: Haptic Feedback ---
 const triggerHaptic = () => {
@@ -918,6 +920,72 @@ const App = () => {
     setTempRole1(roleSettings.role1);
     setTempRole2(roleSettings.role2);
     setIsSettingsModalOpen(true);
+  };
+
+  // === 訂閱到我的日曆 (iCal) ===
+  // token 存在 bibi_settings/export，跟 LINE「匯出」共用；LINE「重設匯出連結」換掉後這裡也會跟著變
+  const [icalToken, setIcalToken] = useState(null); // null=讀取中, ''=還沒產生
+  const [icalBusy, setIcalBusy] = useState(false);
+  // 用已儲存的帳號 (切換帳號會 reload)，不用輸入框裡還沒按「切換帳號」的值
+  const icalTargetUid = safeStorage.getItem('bibi_custom_uid') || user?.uid || '';
+  useEffect(() => {
+    if (!isSettingsModalOpen || !icalTargetUid) return;
+    let cancelled = false;
+    setIcalToken(null);
+    getDoc(doc(db, 'artifacts', appId, 'users', icalTargetUid, 'bibi_settings', 'export'))
+      .then((snap) => { if (!cancelled) setIcalToken((snap.exists() && snap.data().icalToken) || ''); })
+      .catch(() => { if (!cancelled) setIcalToken(''); });
+    return () => { cancelled = true; };
+  }, [isSettingsModalOpen, icalTargetUid]);
+
+  const icalHttpsUrl = icalToken
+    ? `${ICAL_ENDPOINT}?uid=${encodeURIComponent(icalTargetUid)}&token=${encodeURIComponent(icalToken)}`
+    : '';
+  const icalWebcalUrl = icalHttpsUrl.replace(/^https:\/\//, 'webcal://');
+  const icalGoogleUrl = icalWebcalUrl
+    ? `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(icalWebcalUrl)}`
+    : '';
+
+  const handleCreateIcalLink = async () => {
+    if (!icalTargetUid) { addToast('尚未登入，請重新整理頁面', 'error'); return; }
+    setIcalBusy(true);
+    try {
+      const ref = doc(db, 'artifacts', appId, 'users', icalTargetUid, 'bibi_settings', 'export');
+      // 再讀一次，避免剛好在 LINE 產生過而被覆蓋
+      const snap = await getDoc(ref);
+      let token = snap.exists() ? snap.data().icalToken : null;
+      if (!token) {
+        token = crypto.randomUUID();
+        await setDoc(ref, { icalToken: token, tokenCreatedAt: serverTimestamp() }, { merge: true });
+      }
+      setIcalToken(token);
+    } catch (e) {
+      addToast('產生訂閱連結失敗', 'error');
+    } finally {
+      setIcalBusy(false);
+    }
+  };
+
+  const handleCopyIcalUrl = () => {
+    if (!icalHttpsUrl) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(icalHttpsUrl).then(
+        () => addToast('訂閱網址已複製 ✨'),
+        () => addToast('複製失敗', 'error')
+      );
+    } else {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = icalHttpsUrl;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        addToast('訂閱網址已複製 ✨');
+      } catch (e) {
+        addToast('複製失敗', 'error');
+      }
+    }
   };
   
   const openUpcomingList = () => {
@@ -2043,6 +2111,61 @@ const App = () => {
                   </button>
                   <p className="text-[10px] leading-snug opacity-70" style={{ color: theme.colors.secondaryText }}>
                     取消通知請在 LINE 對 Bot 傳：解除綁定
+                  </p>
+                </div>
+
+                <hr style={{ borderColor: theme.colors.border }} />
+
+                {/* 訂閱到我的日曆 (iCal) */}
+                <div className="space-y-2">
+                  <label className="text-xs font-bold uppercase flex items-center gap-1" style={{ color: theme.colors.secondaryText }}>
+                    <Calendar className="w-3 h-3"/> 訂閱到我的日曆
+                  </label>
+                  <p className="text-[11px] leading-snug" style={{ color: theme.colors.secondaryText }}>
+                    把行程同步到 Google / iPhone 日曆，包含過去 90 天與未來 2 年，之後新增的行程也會自動更新。
+                  </p>
+                  {icalToken === null ? (
+                    <div className="w-full py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-2" style={{ color: theme.colors.secondaryText, backgroundColor: theme.colors.gridHeaderBg }}>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" /> 讀取中…
+                    </div>
+                  ) : !icalToken ? (
+                    <button
+                      onClick={handleCreateIcalLink}
+                      disabled={icalBusy}
+                      className="w-full py-2 text-xs font-bold rounded-lg active:scale-95 transition-transform shadow-sm flex items-center justify-center gap-2 disabled:opacity-60"
+                      style={{ backgroundColor: theme.colors.accent, color: theme.colors.onAccent }}
+                    >
+                      {icalBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} 產生訂閱連結
+                    </button>
+                  ) : (
+                    <>
+                      <a
+                        href={icalGoogleUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full py-2 text-xs font-bold rounded-lg active:scale-95 transition-transform shadow-sm flex items-center justify-center"
+                        style={{ backgroundColor: theme.colors.accent, color: theme.colors.onAccent }}
+                      >
+                        加到 Google 日曆
+                      </a>
+                      <a
+                        href={icalWebcalUrl}
+                        className="w-full py-2 text-xs font-bold rounded-lg active:scale-95 transition-transform shadow-sm flex items-center justify-center"
+                        style={{ backgroundColor: theme.colors.accent, color: theme.colors.onAccent }}
+                      >
+                        加到 iPhone / Mac 日曆
+                      </a>
+                      <button
+                        onClick={handleCopyIcalUrl}
+                        className="w-full py-2 text-xs font-bold rounded-lg active:scale-95 transition-transform flex items-center justify-center gap-1.5"
+                        style={{ backgroundColor: theme.colors.gridHeaderBg, color: theme.colors.secondaryText }}
+                      >
+                        <Copy className="w-3.5 h-3.5" /> 複製網址（其他日曆 App）
+                      </button>
+                    </>
+                  )}
+                  <p className="text-[10px] leading-snug opacity-70" style={{ color: theme.colors.secondaryText }}>
+                    Google 日曆每隔數小時才更新一次。網址內含私人 token，請勿外流；外流時在 LINE 對 Bot 傳：重設匯出連結
                   </p>
                 </div>
 
