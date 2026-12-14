@@ -2163,16 +2163,9 @@ async function tryExportICS(client, ev, text) {
   }
   const targetUid = uids[0];
   // 先確保有匯出 token，沒有就生一個存到 settings
-  const settingsRef = db().collection('artifacts').doc(APP_ID)
-    .collection('users').doc(targetUid)
-    .collection('bibi_settings').doc('export');
-  let snap = await settingsRef.get();
+  const snap = await icalSettingsRef(targetUid).get();
   let token = snap.exists ? snap.data().icalToken : null;
-  if (!token) {
-    const { randomUUID } = require('crypto');
-    token = randomUUID();
-    await settingsRef.set({ icalToken: token, createdAt: admin.firestore.FieldValue.serverTimestamp() });
-  }
+  if (!token) token = await rotateIcalToken(targetUid);
   // 解析範圍：「匯出」= 訂閱用 (含過去 90 天 + 未來 2 年，會持續同步)
   //          「匯出 5月」「匯出 本月」= 一次性下載該範圍的 .ics
   let range = null;
@@ -2182,6 +2175,74 @@ async function tryExportICS(client, ev, text) {
     ? buildIcalDownloadFlex(`${base}&start=${formatDateTW(range.start)}&days=${range.days}&download=1`, range.title)
     : buildIcalSubscribeFlex(base);
   return safeReply(client, ev.replyToken, withQuickReply(msg));
+}
+
+function icalSettingsRef(uid) {
+  return db().collection('artifacts').doc(APP_ID)
+    .collection('users').doc(uid)
+    .collection('bibi_settings').doc('export');
+}
+
+// 產生新的匯出 token 並覆蓋舊的 (舊網址立刻失效)
+async function rotateIcalToken(uid) {
+  const { randomUUID } = require('crypto');
+  const token = randomUUID();
+  await icalSettingsRef(uid).set({
+    icalToken: token,
+    tokenCreatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    pendingResetAt: admin.firestore.FieldValue.delete(),
+  }, { merge: true });
+  return token;
+}
+
+const ICAL_RESET_CONFIRM_MS = 5 * 60 * 1000;
+
+// 「重設匯出連結」：先要求確認，因為舊的訂閱會全部失效
+// 「確認重設匯出連結」：5 分鐘內確認才真的換 token
+async function tryResetIcalToken(client, ev, text) {
+  const uids = await getBoundUidsForSource(getSourceId(ev));
+  if (uids.length === 0) {
+    return safeReply(client, ev.replyToken, withQuickReply({ type: 'text', text: '尚未綁定行事曆' }));
+  }
+  const targetUid = uids[0];
+  const ref = icalSettingsRef(targetUid);
+
+  if (text === '重設匯出連結') {
+    await ref.set({ pendingResetAt: admin.firestore.Timestamp.now() }, { merge: true });
+    return safeReply(client, ev.replyToken, {
+      type: 'text',
+      text:
+        '⚠️ 重設後，舊的匯出網址會立刻失效：\n' +
+        '・已經訂閱的 Google / iPhone 日曆會停止更新\n' +
+        '・需要把舊的訂閱移除，再用新連結重新訂閱一次\n\n' +
+        '確定要重設，請在 5 分鐘內按「確認重設」。',
+      quickReply: { items: [
+        { type: 'action', action: { type: 'message', label: '確認重設', text: '確認重設匯出連結' } },
+        { type: 'action', action: { type: 'message', label: '不要重設', text: '不要重設匯出連結' } },
+      ] },
+    });
+  }
+
+  const snap = await ref.get();
+  const pendingAt = snap.exists ? snap.data().pendingResetAt : null;
+
+  if (text === '不要重設匯出連結') {
+    if (pendingAt) await ref.update({ pendingResetAt: admin.firestore.FieldValue.delete() });
+    return safeReply(client, ev.replyToken, withQuickReply({ type: 'text', text: '👌 好，匯出連結維持不變。' }));
+  }
+
+  // 確認重設匯出連結
+  if (!pendingAt || (Date.now() - pendingAt.toMillis()) > ICAL_RESET_CONFIRM_MS) {
+    return safeReply(client, ev.replyToken, withQuickReply({
+      type: 'text', text: '沒有待確認的重設（或已超過 5 分鐘）。要重設請再傳一次「重設匯出連結」。',
+    }));
+  }
+  const token = await rotateIcalToken(targetUid);
+  const base = `${ICAL_ENDPOINT}?uid=${encodeURIComponent(targetUid)}&token=${encodeURIComponent(token)}`;
+  return safeReply(client, ev.replyToken, [
+    { type: 'text', text: '🔒 已重設匯出連結，舊網址已失效。\n請先在日曆 App 移除舊的「BiBi 行事曆」訂閱，再用下面的按鈕重新訂閱。' },
+    withQuickReply(buildIcalSubscribeFlex(base)),
+  ]);
 }
 
 // 正確格式：https://<region>-<project>.cloudfunctions.net/<functionName>
@@ -2233,6 +2294,7 @@ function buildIcalSubscribeFlex(httpsUrl) {
       [
         '⏳ Google 日曆每隔數小時才會更新一次訂閱，新行程可能晚一點才出現。',
         '⚠️ 網址內含私人 token，請勿傳給別人。',
+        '🔒 不小心外流了？傳「重設匯出連結」換一組新的。',
       ],
     ),
   };
@@ -4363,6 +4425,7 @@ function getHelpText(showFinanceHint = false) {
     '📤 匯出',
     '　「匯出」　— 一鍵訂閱到 Google / iPhone 日曆 (自動同步)',
     '　「匯出 5月」　— 下載指定範圍的 .ics 檔',
+    '　「重設匯出連結」　— 連結外流時換一組新的 (舊的失效)',
     '',
     '🤖 AI 助理 — 自然語言、自動操作行事曆 + 上網',
     '　觸發：「親 …」「AI: …」「ai: …」',
@@ -5609,6 +5672,8 @@ exports.lineWebhook = onRequest(
             // 記帳的撤回（比行事曆操作更新時優先）
           } else if (text === '撤回' || text === 'Undo' || text === 'undo' || text === 'UNDO') {
             await tryUndoLastOp(client, ev);
+          } else if (text === '重設匯出連結' || text === '確認重設匯出連結' || text === '不要重設匯出連結') {
+            await tryResetIcalToken(client, ev, text);
           } else if (text === '匯出' || text.startsWith('匯出 ') || text.startsWith('匯出　')) {
             await tryExportICS(client, ev, text.replace(/^匯出[\s　]*/, '').trim());
           } else if (/^\d+[\s　]*(分鐘?|小時|時|hr|min)[\s　]*後/.test(text)) {
