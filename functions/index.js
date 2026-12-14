@@ -2067,14 +2067,64 @@ async function tryDelayedReminder(client, ev, text) {
   }));
 }
 
+// iCal 文字跳脫 (RFC 5545 §3.3.11)：保留逗號、分號、換行，而不是換成空格
+function icsEscape(str) {
+  return String(str)
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r\n|\r|\n/g, '\\n');
+}
+
+// iCal 每行最多 75 bytes (UTF-8)，超過要折行：CRLF + 一個空白 (RFC 5545 §3.1)
+// 中文一個字 3 bytes，標題稍長就會超過；以字元為單位切，避免把一個中文字切成兩半
+function icsFold(line) {
+  if (Buffer.byteLength(line, 'utf8') <= 75) return line;
+  const parts = [];
+  let cur = '';
+  let curBytes = 0;
+  let limit = 75;
+  for (const ch of line) {
+    const b = Buffer.byteLength(ch, 'utf8');
+    if (curBytes + b > limit) {
+      parts.push(cur);
+      cur = '';
+      curBytes = 0;
+      limit = 74; // 續行開頭的空白也算 1 byte
+    }
+    cur += ch;
+    curBytes += b;
+  }
+  parts.push(cur);
+  return parts.join('\r\n ');
+}
+
+// 匯出的預設提醒：有時間的行程 → 開始前 30 分鐘；整天的行程 → 當天早上 9:00
+const ICAL_ALARM_MINUTES_BEFORE = 30;
+const ICAL_ALLDAY_ALARM_HOUR = 9;
+
+function icsAlarm(trigger, title) {
+  return [
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    `TRIGGER:${trigger}`,
+    `DESCRIPTION:${icsEscape(title)}`,
+    'END:VALARM',
+  ];
+}
+
 // 產出 iCal 格式 .ics 字串
-function buildICS(events) {
+// roles：{ role1, role2 }，用來把 eventType (me / partner / common) 轉成「小美 / 阿明 / 共同」
+function buildICS(events, roles) {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//BiBi-Schedule//ZH-TW',
     'X-WR-CALNAME:BiBi 行事曆',
     'X-WR-TIMEZONE:Asia/Taipei',
+    // 建議訂閱端每小時更新 (Apple / Outlook 會參考，Google 依自己的排程)
+    'REFRESH-INTERVAL;VALUE=DURATION:PT1H',
+    'X-PUBLISHED-TTL:PT1H',
     // 有些客戶端 (Apple / Outlook) 需要 VTIMEZONE 定義才認得 TZID=Asia/Taipei
     'BEGIN:VTIMEZONE',
     'TZID:Asia/Taipei',
@@ -2088,14 +2138,22 @@ function buildICS(events) {
   ];
   for (const e of events) {
     if (!e.title || !e.startDate) continue;
+    // 已取消 (「取消」指令標記 status='cancelled') 的行程不匯出；
+    // 訂閱的日曆下次更新時就會自動把它拿掉
+    if (e.status === 'cancelled') continue;
     const uid = `${e._eventId || Math.random().toString(36).slice(2)}@bibi-schedule`;
     const dtstamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
     lines.push('BEGIN:VEVENT');
     lines.push(`UID:${uid}`);
     lines.push(`DTSTAMP:${dtstamp}`);
-    lines.push(`SUMMARY:${(e.title || '').replace(/[\r\n,;]/g, ' ')}`);
+    // 誰的行程：標題前加【名字】(Google 不支援分類，這樣每個 App 都看得到)，並寫進 CATEGORIES
+    const owner = computeOwnerLabel(e.eventType, roles);
+    const summary = e.eventType === 'me' || e.eventType === 'partner' ? `【${owner}】${e.title}` : e.title;
+    lines.push(`SUMMARY:${icsEscape(summary)}`);
+    lines.push(`CATEGORIES:${icsEscape(owner)}`);
     if (e.description) {
-      lines.push(`DESCRIPTION:${e.description.replace(/[\r\n,;]/g, ' ').slice(0, 500)}`);
+      // 先截斷再跳脫，避免把跳脫用的反斜線切掉
+      lines.push(`DESCRIPTION:${icsEscape(String(e.description).slice(0, 500))}`);
     }
     if (e.isAllDay) {
       const dtStart = e.startDate.replace(/-/g, '');
@@ -2103,16 +2161,18 @@ function buildICS(events) {
       const endNext = addDaysStr(e.endDate || e.startDate, 1).replace(/-/g, '');
       lines.push(`DTSTART;VALUE=DATE:${dtStart}`);
       lines.push(`DTEND;VALUE=DATE:${endNext}`);
+      lines.push(...icsAlarm(`PT${ICAL_ALLDAY_ALARM_HOUR}H`, summary));
     } else {
       const dtStart = `${e.startDate.replace(/-/g, '')}T${(e.startTime || '09:00').replace(':', '')}00`;
       const dtEnd = `${(e.endDate || e.startDate).replace(/-/g, '')}T${(e.endTime || '10:00').replace(':', '')}00`;
       lines.push(`DTSTART;TZID=Asia/Taipei:${dtStart}`);
       lines.push(`DTEND;TZID=Asia/Taipei:${dtEnd}`);
+      lines.push(...icsAlarm(`-PT${ICAL_ALARM_MINUTES_BEFORE}M`, summary));
     }
     lines.push('END:VEVENT');
   }
   lines.push('END:VCALENDAR');
-  return lines.join('\r\n');
+  return lines.map(icsFold).join('\r\n') + '\r\n';
 }
 
 // 匯出指令：產生 .ics 下載 URL (用 token 防別人偷拿)
@@ -2124,36 +2184,163 @@ async function tryExportICS(client, ev, text) {
   }
   const targetUid = uids[0];
   // 先確保有匯出 token，沒有就生一個存到 settings
-  const settingsRef = db().collection('artifacts').doc(APP_ID)
-    .collection('users').doc(targetUid)
-    .collection('bibi_settings').doc('export');
-  let snap = await settingsRef.get();
+  const snap = await icalSettingsRef(targetUid).get();
   let token = snap.exists ? snap.data().icalToken : null;
-  if (!token) {
-    const { randomUUID } = require('crypto');
-    token = randomUUID();
-    await settingsRef.set({ icalToken: token, createdAt: admin.firestore.FieldValue.serverTimestamp() });
+  if (!token) token = await rotateIcalToken(targetUid);
+  // 解析範圍：「匯出」= 訂閱用 (含過去 90 天 + 未來 2 年，會持續同步)
+  //          「匯出 5月」「匯出 本月」= 一次性下載該範圍的 .ics
+  let range = null;
+  if (text) range = getRangeFromText('整月行程 ' + text) || getRangeFromText(text);
+  const base = `${ICAL_ENDPOINT}?uid=${encodeURIComponent(targetUid)}&token=${encodeURIComponent(token)}`;
+  const msg = range
+    ? buildIcalDownloadFlex(`${base}&start=${formatDateTW(range.start)}&days=${range.days}&download=1`, range.title)
+    : buildIcalSubscribeFlex(base);
+  return safeReply(client, ev.replyToken, withQuickReply(msg));
+}
+
+function icalSettingsRef(uid) {
+  return db().collection('artifacts').doc(APP_ID)
+    .collection('users').doc(uid)
+    .collection('bibi_settings').doc('export');
+}
+
+// 產生新的匯出 token 並覆蓋舊的 (舊網址立刻失效)
+async function rotateIcalToken(uid) {
+  const { randomUUID } = require('crypto');
+  const token = randomUUID();
+  await icalSettingsRef(uid).set({
+    icalToken: token,
+    tokenCreatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    pendingResetAt: admin.firestore.FieldValue.delete(),
+  }, { merge: true });
+  return token;
+}
+
+const ICAL_RESET_CONFIRM_MS = 5 * 60 * 1000;
+
+// 「重設匯出連結」：先要求確認，因為舊的訂閱會全部失效
+// 「確認重設匯出連結」：5 分鐘內確認才真的換 token
+async function tryResetIcalToken(client, ev, text) {
+  const uids = await getBoundUidsForSource(getSourceId(ev));
+  if (uids.length === 0) {
+    return safeReply(client, ev.replyToken, withQuickReply({ type: 'text', text: '尚未綁定行事曆' }));
   }
-  // 解析範圍：「匯出 5月」「匯出 本月」「匯出」(全部未來)
-  let rangeLabel = '未來全部';
-  let queryStr = '';
-  if (text) {
-    const range = getRangeFromText('整月行程 ' + text) || getRangeFromText(text);
-    if (range) {
-      rangeLabel = range.title;
-      queryStr = `&start=${formatDateTW(range.start)}&days=${range.days}`;
-    }
+  const targetUid = uids[0];
+  const ref = icalSettingsRef(targetUid);
+
+  if (text === '重設匯出連結') {
+    await ref.set({ pendingResetAt: admin.firestore.Timestamp.now() }, { merge: true });
+    return safeReply(client, ev.replyToken, {
+      type: 'text',
+      text:
+        '⚠️ 重設後，舊的匯出網址會立刻失效：\n' +
+        '・已經訂閱的 Google / iPhone 日曆會停止更新\n' +
+        '・需要把舊的訂閱移除，再用新連結重新訂閱一次\n\n' +
+        '確定要重設，請在 5 分鐘內按「確認重設」。',
+      quickReply: { items: [
+        { type: 'action', action: { type: 'message', label: '確認重設', text: '確認重設匯出連結' } },
+        { type: 'action', action: { type: 'message', label: '不要重設', text: '不要重設匯出連結' } },
+      ] },
+    });
   }
-  // 正確格式：https://<region>-<project>.cloudfunctions.net/<functionName>
-  // (舊的 exportical-<region>-<project> 主機名稱不存在，會回 404)
-  const url = `https://asia-east1-${APP_ID}.cloudfunctions.net/exportIcal?uid=${targetUid}&token=${token}${queryStr}`;
-  return safeReply(client, ev.replyToken, withQuickReply({
-    type: 'text',
-    text:
-      `📤 iCal 匯出連結（${rangeLabel}）：\n${url}\n\n` +
-      '貼到 Google / Apple Calendar 的「從 URL 訂閱」即可同步。\n' +
-      '⚠️ URL 內含 token，請勿外流。',
-  }));
+
+  const snap = await ref.get();
+  const pendingAt = snap.exists ? snap.data().pendingResetAt : null;
+
+  if (text === '不要重設匯出連結') {
+    if (pendingAt) await ref.update({ pendingResetAt: admin.firestore.FieldValue.delete() });
+    return safeReply(client, ev.replyToken, withQuickReply({ type: 'text', text: '👌 好，匯出連結維持不變。' }));
+  }
+
+  // 確認重設匯出連結
+  if (!pendingAt || (Date.now() - pendingAt.toMillis()) > ICAL_RESET_CONFIRM_MS) {
+    return safeReply(client, ev.replyToken, withQuickReply({
+      type: 'text', text: '沒有待確認的重設（或已超過 5 分鐘）。要重設請再傳一次「重設匯出連結」。',
+    }));
+  }
+  const token = await rotateIcalToken(targetUid);
+  const base = `${ICAL_ENDPOINT}?uid=${encodeURIComponent(targetUid)}&token=${encodeURIComponent(token)}`;
+  return safeReply(client, ev.replyToken, [
+    { type: 'text', text: '🔒 已重設匯出連結，舊網址已失效。\n請先在日曆 App 移除舊的「BiBi 行事曆」訂閱，再用下面的按鈕重新訂閱。' },
+    withQuickReply(buildIcalSubscribeFlex(base)),
+  ]);
+}
+
+// 正確格式：https://<region>-<project>.cloudfunctions.net/<functionName>
+// (舊的 exportical-<region>-<project> 主機名稱不存在，會回 404)
+const ICAL_ENDPOINT = `https://asia-east1-${APP_ID}.cloudfunctions.net/exportIcal`;
+// 訂閱時往回包含幾天的過去行程 (避免昨天的行程從訂閱日曆上消失)
+const ICAL_PAST_DAYS = 90;
+const ICAL_FUTURE_DAYS = 365 * 2;
+
+function icalFlexBubble(title, subtitle, buttons, notes) {
+  return {
+    type: 'bubble',
+    header: {
+      type: 'box', layout: 'vertical', paddingAll: 'lg', backgroundColor: '#8D6E63',
+      contents: [
+        { type: 'text', text: title, weight: 'bold', size: 'lg', color: '#FFFFFF' },
+        { type: 'text', text: subtitle, size: 'xs', color: '#FFFFFF', margin: 'xs', wrap: true },
+      ],
+    },
+    body: {
+      type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: 'lg',
+      contents: notes.map((t) => ({ type: 'text', text: t, size: 'xs', color: '#6D4C41', wrap: true })),
+    },
+    footer: { type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: 'md', contents: buttons },
+  };
+}
+
+// 「匯出」：一鍵訂閱 (Google / Apple) + 複製網址給其他 App
+function buildIcalSubscribeFlex(httpsUrl) {
+  const webcalUrl = httpsUrl.replace(/^https:\/\//, 'webcal://');
+  // LINE 的 uri 按鈕只接受 http(s)，所以 Apple 走我們自己的 endpoint，由它 302 轉到 webcal://
+  // openExternalBrowser=1：用手機預設瀏覽器開 (LINE 內建瀏覽器沒登入 Google，也無法開 webcal)
+  const googleUrl = `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcalUrl)}&openExternalBrowser=1`;
+  const appleUrl = `${httpsUrl}&subscribe=apple&openExternalBrowser=1`;
+  return {
+    type: 'flex',
+    altText: '📤 訂閱 BiBi 行事曆',
+    contents: icalFlexBubble(
+      '📤 訂閱 BiBi 行事曆',
+      `包含過去 ${ICAL_PAST_DAYS} 天與未來 2 年的行程，之後新增的行程也會自動同步`,
+      [
+        { type: 'button', style: 'primary', height: 'sm', color: '#8D6E63',
+          action: { type: 'uri', label: '加到 Google 日曆', uri: googleUrl } },
+        { type: 'button', style: 'primary', height: 'sm', color: '#A1887F',
+          action: { type: 'uri', label: '加到 iPhone / Mac 日曆', uri: appleUrl } },
+        { type: 'button', style: 'secondary', height: 'sm',
+          action: { type: 'clipboard', label: '複製網址（其他日曆 App）', clipboardText: httpsUrl } },
+      ],
+      [
+        '⏳ Google 日曆每隔數小時才會更新一次訂閱，新行程可能晚一點才出現。',
+        '⚠️ 網址內含私人 token，請勿傳給別人。',
+        '🔒 不小心外流了？傳「重設匯出連結」換一組新的。',
+      ],
+    ),
+  };
+}
+
+// 「匯出 5月」：一次性下載指定範圍
+function buildIcalDownloadFlex(httpsUrl, rangeLabel) {
+  return {
+    type: 'flex',
+    altText: `📤 匯出 ${rangeLabel} 行程`,
+    contents: icalFlexBubble(
+      `📤 匯出 ${rangeLabel}`,
+      '下載 .ics 檔，匯入一次（之後的修改不會同步）',
+      [
+        { type: 'button', style: 'primary', height: 'sm', color: '#8D6E63',
+          action: { type: 'uri', label: '下載 .ics 檔', uri: `${httpsUrl}&openExternalBrowser=1` } },
+        { type: 'button', style: 'secondary', height: 'sm',
+          action: { type: 'clipboard', label: '複製下載網址', clipboardText: httpsUrl } },
+      ],
+      [
+        '💡 想要自動同步，請改傳「匯出」取得訂閱連結。',
+        '⚠️ 網址內含私人 token，請勿傳給別人。',
+      ],
+    ),
+  };
 }
 
 // ============================================================
@@ -4257,8 +4444,9 @@ function getHelpText(showFinanceHint = false) {
     '　「1 小時後 接小孩」',
     '',
     '📤 匯出',
-    '　「匯出」　— 給 Google / Apple Calendar 訂閱 URL',
-    '　「匯出 5月」　— 指定範圍',
+    '　「匯出」　— 一鍵訂閱到 Google / iPhone 日曆 (自動同步)',
+    '　「匯出 5月」　— 下載指定範圍的 .ics 檔',
+    '　「重設匯出連結」　— 連結外流時換一組新的 (舊的失效)',
     '',
     '🤖 AI 助理 — 自然語言、自動操作行事曆 + 上網',
     '　觸發：「親 …」「AI: …」「ai: …」',
@@ -5505,6 +5693,8 @@ exports.lineWebhook = onRequest(
             // 記帳的撤回（比行事曆操作更新時優先）
           } else if (text === '撤回' || text === 'Undo' || text === 'undo' || text === 'UNDO') {
             await tryUndoLastOp(client, ev);
+          } else if (text === '重設匯出連結' || text === '確認重設匯出連結' || text === '不要重設匯出連結') {
+            await tryResetIcalToken(client, ev, text);
           } else if (text === '匯出' || text.startsWith('匯出 ') || text.startsWith('匯出　')) {
             await tryExportICS(client, ev, text.replace(/^匯出[\s　]*/, '').trim());
           } else if (/^\d+[\s　]*(分鐘?|小時|時|hr|min)[\s　]*後/.test(text)) {
@@ -5949,22 +6139,32 @@ exports.exportIcal = onRequest(
         res.status(403).send('Invalid token');
         return;
       }
-      // 抓事件 (沒指定範圍就抓未來全部)
+      // Apple：LINE 按鈕只能開 https，這裡轉成 webcal:// 讓 iPhone / Mac 跳出「訂閱」
+      if (req.query.subscribe === 'apple') {
+        const webcal = `${ICAL_ENDPOINT.replace(/^https:\/\//, 'webcal://')}?uid=${encodeURIComponent(uid)}&token=${encodeURIComponent(token)}`;
+        res.redirect(302, webcal);
+        return;
+      }
+      const download = req.query.download === '1';
+      // 抓事件：指定範圍就用範圍；訂閱 (沒指定) 則含過去 90 天 + 未來 2 年
       const todayStr = formatDateTW(new Date());
-      const rangeStart = startStr || todayStr;
-      const rangeEnd = days ? addDaysStr(rangeStart, days) : addDaysStr(todayStr, 365 * 2);
+      const rangeStart = startStr || addDaysStr(todayStr, -ICAL_PAST_DAYS);
+      const rangeEnd = days ? addDaysStr(rangeStart, days) : addDaysStr(todayStr, ICAL_FUTURE_DAYS);
       const eventsSnap = await db().collection('artifacts').doc(APP_ID)
         .collection('users').doc(uid).collection('bibi_events')
         .where('startDate', '<=', rangeEnd).get();
       const events = [];
       eventsSnap.forEach((d) => {
         const e = d.data();
-        if (!e.endDate || e.endDate < rangeStart) return;
+        // 單日行程可能沒有 endDate，用 startDate 代替 (原本會被整筆略過)
+        if ((e.endDate || e.startDate) < rangeStart) return;
         events.push({ _eventId: d.id, ...e });
       });
-      const ics = buildICS(events);
+      const ics = buildICS(events, await getRoleSettings(uid));
       res.set('Content-Type', 'text/calendar; charset=utf-8');
-      res.set('Content-Disposition', 'inline; filename="bibi-schedule.ics"');
+      res.set('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="bibi-schedule.ics"`);
+      // 讓訂閱的日曆 App 知道建議多久更新一次 (Google 不一定照做)
+      res.set('Cache-Control', 'private, max-age=900');
       res.status(200).send(ics);
     } catch (err) {
       console.error('[exportIcal]', err);
