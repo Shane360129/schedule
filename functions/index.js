@@ -2099,8 +2099,23 @@ function icsFold(line) {
   return parts.join('\r\n ');
 }
 
+// 匯出的預設提醒：有時間的行程 → 開始前 30 分鐘；整天的行程 → 當天早上 9:00
+const ICAL_ALARM_MINUTES_BEFORE = 30;
+const ICAL_ALLDAY_ALARM_HOUR = 9;
+
+function icsAlarm(trigger, title) {
+  return [
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    `TRIGGER:${trigger}`,
+    `DESCRIPTION:${icsEscape(title)}`,
+    'END:VALARM',
+  ];
+}
+
 // 產出 iCal 格式 .ics 字串
-function buildICS(events) {
+// roles：{ role1, role2 }，用來把 eventType (me / partner / common) 轉成「小美 / 阿明 / 共同」
+function buildICS(events, roles) {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -2131,7 +2146,11 @@ function buildICS(events) {
     lines.push('BEGIN:VEVENT');
     lines.push(`UID:${uid}`);
     lines.push(`DTSTAMP:${dtstamp}`);
-    lines.push(`SUMMARY:${icsEscape(e.title)}`);
+    // 誰的行程：標題前加【名字】(Google 不支援分類，這樣每個 App 都看得到)，並寫進 CATEGORIES
+    const owner = computeOwnerLabel(e.eventType, roles);
+    const summary = e.eventType === 'me' || e.eventType === 'partner' ? `【${owner}】${e.title}` : e.title;
+    lines.push(`SUMMARY:${icsEscape(summary)}`);
+    lines.push(`CATEGORIES:${icsEscape(owner)}`);
     if (e.description) {
       // 先截斷再跳脫，避免把跳脫用的反斜線切掉
       lines.push(`DESCRIPTION:${icsEscape(String(e.description).slice(0, 500))}`);
@@ -2142,11 +2161,13 @@ function buildICS(events) {
       const endNext = addDaysStr(e.endDate || e.startDate, 1).replace(/-/g, '');
       lines.push(`DTSTART;VALUE=DATE:${dtStart}`);
       lines.push(`DTEND;VALUE=DATE:${endNext}`);
+      lines.push(...icsAlarm(`PT${ICAL_ALLDAY_ALARM_HOUR}H`, summary));
     } else {
       const dtStart = `${e.startDate.replace(/-/g, '')}T${(e.startTime || '09:00').replace(':', '')}00`;
       const dtEnd = `${(e.endDate || e.startDate).replace(/-/g, '')}T${(e.endTime || '10:00').replace(':', '')}00`;
       lines.push(`DTSTART;TZID=Asia/Taipei:${dtStart}`);
       lines.push(`DTEND;TZID=Asia/Taipei:${dtEnd}`);
+      lines.push(...icsAlarm(`-PT${ICAL_ALARM_MINUTES_BEFORE}M`, summary));
     }
     lines.push('END:VEVENT');
   }
@@ -6139,7 +6160,7 @@ exports.exportIcal = onRequest(
         if ((e.endDate || e.startDate) < rangeStart) return;
         events.push({ _eventId: d.id, ...e });
       });
-      const ics = buildICS(events);
+      const ics = buildICS(events, await getRoleSettings(uid));
       res.set('Content-Type', 'text/calendar; charset=utf-8');
       res.set('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="bibi-schedule.ics"`);
       // 讓訂閱的日曆 App 知道建議多久更新一次 (Google 不一定照做)
