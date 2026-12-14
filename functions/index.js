@@ -2067,6 +2067,38 @@ async function tryDelayedReminder(client, ev, text) {
   }));
 }
 
+// iCal 文字跳脫 (RFC 5545 §3.3.11)：保留逗號、分號、換行，而不是換成空格
+function icsEscape(str) {
+  return String(str)
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r\n|\r|\n/g, '\\n');
+}
+
+// iCal 每行最多 75 bytes (UTF-8)，超過要折行：CRLF + 一個空白 (RFC 5545 §3.1)
+// 中文一個字 3 bytes，標題稍長就會超過；以字元為單位切，避免把一個中文字切成兩半
+function icsFold(line) {
+  if (Buffer.byteLength(line, 'utf8') <= 75) return line;
+  const parts = [];
+  let cur = '';
+  let curBytes = 0;
+  let limit = 75;
+  for (const ch of line) {
+    const b = Buffer.byteLength(ch, 'utf8');
+    if (curBytes + b > limit) {
+      parts.push(cur);
+      cur = '';
+      curBytes = 0;
+      limit = 74; // 續行開頭的空白也算 1 byte
+    }
+    cur += ch;
+    curBytes += b;
+  }
+  parts.push(cur);
+  return parts.join('\r\n ');
+}
+
 // 產出 iCal 格式 .ics 字串
 function buildICS(events) {
   const lines = [
@@ -2091,14 +2123,18 @@ function buildICS(events) {
   ];
   for (const e of events) {
     if (!e.title || !e.startDate) continue;
+    // 已取消 (「取消」指令標記 status='cancelled') 的行程不匯出；
+    // 訂閱的日曆下次更新時就會自動把它拿掉
+    if (e.status === 'cancelled') continue;
     const uid = `${e._eventId || Math.random().toString(36).slice(2)}@bibi-schedule`;
     const dtstamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
     lines.push('BEGIN:VEVENT');
     lines.push(`UID:${uid}`);
     lines.push(`DTSTAMP:${dtstamp}`);
-    lines.push(`SUMMARY:${(e.title || '').replace(/[\r\n,;]/g, ' ')}`);
+    lines.push(`SUMMARY:${icsEscape(e.title)}`);
     if (e.description) {
-      lines.push(`DESCRIPTION:${e.description.replace(/[\r\n,;]/g, ' ').slice(0, 500)}`);
+      // 先截斷再跳脫，避免把跳脫用的反斜線切掉
+      lines.push(`DESCRIPTION:${icsEscape(String(e.description).slice(0, 500))}`);
     }
     if (e.isAllDay) {
       const dtStart = e.startDate.replace(/-/g, '');
@@ -2115,7 +2151,7 @@ function buildICS(events) {
     lines.push('END:VEVENT');
   }
   lines.push('END:VCALENDAR');
-  return lines.join('\r\n');
+  return lines.map(icsFold).join('\r\n') + '\r\n';
 }
 
 // 匯出指令：產生 .ics 下載 URL (用 token 防別人偷拿)
