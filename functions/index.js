@@ -2075,6 +2075,9 @@ function buildICS(events) {
     'PRODID:-//BiBi-Schedule//ZH-TW',
     'X-WR-CALNAME:BiBi 行事曆',
     'X-WR-TIMEZONE:Asia/Taipei',
+    // 建議訂閱端每小時更新 (Apple / Outlook 會參考，Google 依自己的排程)
+    'REFRESH-INTERVAL;VALUE=DURATION:PT1H',
+    'X-PUBLISHED-TTL:PT1H',
     // 有些客戶端 (Apple / Outlook) 需要 VTIMEZONE 定義才認得 TZID=Asia/Taipei
     'BEGIN:VTIMEZONE',
     'TZID:Asia/Taipei',
@@ -2134,26 +2137,91 @@ async function tryExportICS(client, ev, text) {
     token = randomUUID();
     await settingsRef.set({ icalToken: token, createdAt: admin.firestore.FieldValue.serverTimestamp() });
   }
-  // 解析範圍：「匯出 5月」「匯出 本月」「匯出」(全部未來)
-  let rangeLabel = '未來全部';
-  let queryStr = '';
-  if (text) {
-    const range = getRangeFromText('整月行程 ' + text) || getRangeFromText(text);
-    if (range) {
-      rangeLabel = range.title;
-      queryStr = `&start=${formatDateTW(range.start)}&days=${range.days}`;
-    }
-  }
-  // 正確格式：https://<region>-<project>.cloudfunctions.net/<functionName>
-  // (舊的 exportical-<region>-<project> 主機名稱不存在，會回 404)
-  const url = `https://asia-east1-${APP_ID}.cloudfunctions.net/exportIcal?uid=${targetUid}&token=${token}${queryStr}`;
-  return safeReply(client, ev.replyToken, withQuickReply({
-    type: 'text',
-    text:
-      `📤 iCal 匯出連結（${rangeLabel}）：\n${url}\n\n` +
-      '貼到 Google / Apple Calendar 的「從 URL 訂閱」即可同步。\n' +
-      '⚠️ URL 內含 token，請勿外流。',
-  }));
+  // 解析範圍：「匯出」= 訂閱用 (含過去 90 天 + 未來 2 年，會持續同步)
+  //          「匯出 5月」「匯出 本月」= 一次性下載該範圍的 .ics
+  let range = null;
+  if (text) range = getRangeFromText('整月行程 ' + text) || getRangeFromText(text);
+  const base = `${ICAL_ENDPOINT}?uid=${encodeURIComponent(targetUid)}&token=${encodeURIComponent(token)}`;
+  const msg = range
+    ? buildIcalDownloadFlex(`${base}&start=${formatDateTW(range.start)}&days=${range.days}&download=1`, range.title)
+    : buildIcalSubscribeFlex(base);
+  return safeReply(client, ev.replyToken, withQuickReply(msg));
+}
+
+// 正確格式：https://<region>-<project>.cloudfunctions.net/<functionName>
+// (舊的 exportical-<region>-<project> 主機名稱不存在，會回 404)
+const ICAL_ENDPOINT = `https://asia-east1-${APP_ID}.cloudfunctions.net/exportIcal`;
+// 訂閱時往回包含幾天的過去行程 (避免昨天的行程從訂閱日曆上消失)
+const ICAL_PAST_DAYS = 90;
+const ICAL_FUTURE_DAYS = 365 * 2;
+
+function icalFlexBubble(title, subtitle, buttons, notes) {
+  return {
+    type: 'bubble',
+    header: {
+      type: 'box', layout: 'vertical', paddingAll: 'lg', backgroundColor: '#8D6E63',
+      contents: [
+        { type: 'text', text: title, weight: 'bold', size: 'lg', color: '#FFFFFF' },
+        { type: 'text', text: subtitle, size: 'xs', color: '#FFFFFF', margin: 'xs', wrap: true },
+      ],
+    },
+    body: {
+      type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: 'lg',
+      contents: notes.map((t) => ({ type: 'text', text: t, size: 'xs', color: '#6D4C41', wrap: true })),
+    },
+    footer: { type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: 'md', contents: buttons },
+  };
+}
+
+// 「匯出」：一鍵訂閱 (Google / Apple) + 複製網址給其他 App
+function buildIcalSubscribeFlex(httpsUrl) {
+  const webcalUrl = httpsUrl.replace(/^https:\/\//, 'webcal://');
+  // LINE 的 uri 按鈕只接受 http(s)，所以 Apple 走我們自己的 endpoint，由它 302 轉到 webcal://
+  // openExternalBrowser=1：用手機預設瀏覽器開 (LINE 內建瀏覽器沒登入 Google，也無法開 webcal)
+  const googleUrl = `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcalUrl)}&openExternalBrowser=1`;
+  const appleUrl = `${httpsUrl}&subscribe=apple&openExternalBrowser=1`;
+  return {
+    type: 'flex',
+    altText: '📤 訂閱 BiBi 行事曆',
+    contents: icalFlexBubble(
+      '📤 訂閱 BiBi 行事曆',
+      `包含過去 ${ICAL_PAST_DAYS} 天與未來 2 年的行程，之後新增的行程也會自動同步`,
+      [
+        { type: 'button', style: 'primary', height: 'sm', color: '#8D6E63',
+          action: { type: 'uri', label: '加到 Google 日曆', uri: googleUrl } },
+        { type: 'button', style: 'primary', height: 'sm', color: '#A1887F',
+          action: { type: 'uri', label: '加到 iPhone / Mac 日曆', uri: appleUrl } },
+        { type: 'button', style: 'secondary', height: 'sm',
+          action: { type: 'clipboard', label: '複製網址（其他日曆 App）', clipboardText: httpsUrl } },
+      ],
+      [
+        '⏳ Google 日曆每隔數小時才會更新一次訂閱，新行程可能晚一點才出現。',
+        '⚠️ 網址內含私人 token，請勿傳給別人。',
+      ],
+    ),
+  };
+}
+
+// 「匯出 5月」：一次性下載指定範圍
+function buildIcalDownloadFlex(httpsUrl, rangeLabel) {
+  return {
+    type: 'flex',
+    altText: `📤 匯出 ${rangeLabel} 行程`,
+    contents: icalFlexBubble(
+      `📤 匯出 ${rangeLabel}`,
+      '下載 .ics 檔，匯入一次（之後的修改不會同步）',
+      [
+        { type: 'button', style: 'primary', height: 'sm', color: '#8D6E63',
+          action: { type: 'uri', label: '下載 .ics 檔', uri: `${httpsUrl}&openExternalBrowser=1` } },
+        { type: 'button', style: 'secondary', height: 'sm',
+          action: { type: 'clipboard', label: '複製下載網址', clipboardText: httpsUrl } },
+      ],
+      [
+        '💡 想要自動同步，請改傳「匯出」取得訂閱連結。',
+        '⚠️ 網址內含私人 token，請勿傳給別人。',
+      ],
+    ),
+  };
 }
 
 // ============================================================
@@ -4257,8 +4325,8 @@ function getHelpText(showFinanceHint = false) {
     '　「1 小時後 接小孩」',
     '',
     '📤 匯出',
-    '　「匯出」　— 給 Google / Apple Calendar 訂閱 URL',
-    '　「匯出 5月」　— 指定範圍',
+    '　「匯出」　— 一鍵訂閱到 Google / iPhone 日曆 (自動同步)',
+    '　「匯出 5月」　— 下載指定範圍的 .ics 檔',
     '',
     '🤖 AI 助理 — 自然語言、自動操作行事曆 + 上網',
     '　觸發：「親 …」「AI: …」「ai: …」',
@@ -5949,22 +6017,32 @@ exports.exportIcal = onRequest(
         res.status(403).send('Invalid token');
         return;
       }
-      // 抓事件 (沒指定範圍就抓未來全部)
+      // Apple：LINE 按鈕只能開 https，這裡轉成 webcal:// 讓 iPhone / Mac 跳出「訂閱」
+      if (req.query.subscribe === 'apple') {
+        const webcal = `${ICAL_ENDPOINT.replace(/^https:\/\//, 'webcal://')}?uid=${encodeURIComponent(uid)}&token=${encodeURIComponent(token)}`;
+        res.redirect(302, webcal);
+        return;
+      }
+      const download = req.query.download === '1';
+      // 抓事件：指定範圍就用範圍；訂閱 (沒指定) 則含過去 90 天 + 未來 2 年
       const todayStr = formatDateTW(new Date());
-      const rangeStart = startStr || todayStr;
-      const rangeEnd = days ? addDaysStr(rangeStart, days) : addDaysStr(todayStr, 365 * 2);
+      const rangeStart = startStr || addDaysStr(todayStr, -ICAL_PAST_DAYS);
+      const rangeEnd = days ? addDaysStr(rangeStart, days) : addDaysStr(todayStr, ICAL_FUTURE_DAYS);
       const eventsSnap = await db().collection('artifacts').doc(APP_ID)
         .collection('users').doc(uid).collection('bibi_events')
         .where('startDate', '<=', rangeEnd).get();
       const events = [];
       eventsSnap.forEach((d) => {
         const e = d.data();
-        if (!e.endDate || e.endDate < rangeStart) return;
+        // 單日行程可能沒有 endDate，用 startDate 代替 (原本會被整筆略過)
+        if ((e.endDate || e.startDate) < rangeStart) return;
         events.push({ _eventId: d.id, ...e });
       });
       const ics = buildICS(events);
       res.set('Content-Type', 'text/calendar; charset=utf-8');
-      res.set('Content-Disposition', 'inline; filename="bibi-schedule.ics"');
+      res.set('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="bibi-schedule.ics"`);
+      // 讓訂閱的日曆 App 知道建議多久更新一次 (Google 不一定照做)
+      res.set('Cache-Control', 'private, max-age=900');
       res.status(200).send(ics);
     } catch (err) {
       console.error('[exportIcal]', err);
