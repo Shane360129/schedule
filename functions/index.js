@@ -10,6 +10,7 @@ const { setGlobalOptions } = require('firebase-functions/v2');
 const admin = require('firebase-admin');
 const line = require('@line/bot-sdk');
 const { buildICS } = require('./ical');
+const { loadIcalEvents } = require('./ical-events');
 
 admin.initializeApp();
 setGlobalOptions({ region: 'asia-east1', maxInstances: 10 });
@@ -6110,16 +6111,10 @@ exports.exportIcal = onRequest(
       const todayStr = formatDateTW(new Date());
       const rangeStart = startStr || addDaysStr(todayStr, -ICAL_PAST_DAYS);
       const rangeEnd = days ? addDaysStr(rangeStart, days) : addDaysStr(todayStr, ICAL_FUTURE_DAYS);
-      const eventsSnap = await db().collection('artifacts').doc(APP_ID)
-        .collection('users').doc(uid).collection('bibi_events')
-        .where('startDate', '<=', rangeEnd).get();
-      const events = [];
-      eventsSnap.forEach((d) => {
-        const e = d.data();
-        // 單日行程可能沒有 endDate，用 startDate 代替 (原本會被整筆略過)
-        if ((e.endDate || e.startDate) < rangeStart) return;
-        events.push({ _eventId: d.id, ...e });
-      });
+      // 只讀跟範圍有重疊的行程，不把幾年前的也讀一遍 (每小時都有人來讀，讀取量要省)：見 ical-events.js
+      const events = await loadIcalEvents(
+        db().collection('artifacts').doc(APP_ID).collection('users').doc(uid).collection('bibi_events'),
+        rangeStart, rangeEnd);
       const roles = await getRoleSettings(uid);
       const ics = buildICS(events, { ownerLabelOf: (e) => computeOwnerLabel(e.eventType, roles) });
       res.set('Content-Type', 'text/calendar; charset=utf-8');
