@@ -37,15 +37,23 @@
   </style>
 
   <script>
-    // 選了「午夜黑咖」主題的裝置：在第一次繪製前就把底色換成黑，
+    // 選了深色主題（午夜黑咖、星空）的裝置：在第一次繪製前就把底色換成深色，
     // 避免每次開啟都先閃一下米色 (React 掛載後才會套主題)。
+    // 每個深色主題一列：[底色, 文字色, 強調色]，要跟 src/App.jsx 的 THEMES 一致
+    // （test/themes.test.js 會檢查，新增深色主題時記得這裡也加一列）。
     try {
-      if (localStorage.getItem('bibi_theme') === 'dark') {
+      var prePaintThemes = {
+        dark: ['#0E0E10', '#EAE5DF', '#C2A385'],
+        starry: ['#0E1022', '#E4E7F5', '#F2C96B']
+      };
+      var savedTheme = localStorage.getItem('bibi_theme');
+      var prePaint = Object.prototype.hasOwnProperty.call(prePaintThemes, savedTheme) ? prePaintThemes[savedTheme] : null;
+      if (prePaint) {
         var darkStyle = document.createElement('style');
-        darkStyle.textContent = 'body{background-color:#0E0E10!important;color:#EAE5DF!important}.initial-loader{background-color:#0E0E10!important;color:#C2A385!important}';
+        darkStyle.textContent = 'body{background-color:' + prePaint[0] + '!important;color:' + prePaint[1] + '!important}.initial-loader{background-color:' + prePaint[0] + '!important;color:' + prePaint[2] + '!important}';
         document.head.appendChild(darkStyle);
         var m = document.querySelector('meta[name="theme-color"]');
-        if (m) m.setAttribute('content', '#0E0E10');
+        if (m) m.setAttribute('content', prePaint[0]);
       }
     } catch (e) {}
   </script>

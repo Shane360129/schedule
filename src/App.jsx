@@ -2,8 +2,10 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   ChevronLeft, ChevronRight, X, Sparkles, Clock, Trash2,
   Loader2, Save, AlignLeft, Leaf, CheckSquare, Plus, Edit, Coffee, Settings, Copy, User, Users, CalendarHeart, Palette, Check, AlertCircle, Type, Download, List, AlertTriangle, Calendar,
-  ArrowLeft, Wallet, MessageCircle, Send, Reply
+  ArrowLeft, Wallet, MessageCircle, Send, Reply, Search, CalendarSearch, Moon
 } from 'lucide-react';
+import { lunarLabel, lunarFullText } from './lib/lunar.js';
+import { searchEvents, splitHighlight, snippetAround } from './lib/eventSearch.js';
 import { initializeApp } from 'firebase/app';
 import {
   getAuth, onAuthStateChanged, signInAnonymously,
@@ -153,6 +155,87 @@ const THEMES = {
       danger: '#E08888',
       onAccent: '#181310'     // 金色按鈕上用深字，白字在金底上會糊
     }
+  },
+  // ---- 以下是後來加的主題：每個都要有跟上面同一組顏色欄位 ----
+  // border／gridHeaderBg／text／accent 在畫面上會被接上透明度（例如 border + '20'），
+  // 所以這四個一定要寫成六碼色碼。欄位齊不齊、對比夠不夠有測試把關（test/themes.test.js）。
+  matcha: {
+    id: 'matcha',
+    name: '抹茶和紙',
+    colors: {
+      bg: '#F6F5EC', text: '#3F4A3A', secondaryText: '#69735E', headerBg: '#EEF0E2',
+      gridHeaderBg: '#E2E7D3', gridBg: '#FFFFFF', gridEmptyBg: '#F6F5EC', gridWeekendBg: '#F3F5EA',
+      border: '#D5DBC3', accent: '#577F45', weekendText: '#AB543D', weekdayText: '#6D7A5E',
+      modalBg: '#FFFFFF', modalHeaderBg: '#EEF0E2', inputBg: '#FFFFFF', inputBorder: '#D5DBC3', danger: '#C05546',
+      onAccent: '#FFFFFF'
+    }
+  },
+  aizome: {
+    id: 'aizome',
+    name: '日式藍染',
+    colors: {
+      bg: '#F5F4EE', text: '#2F3A4D', secondaryText: '#667080', headerBg: '#E9EDF2',
+      gridHeaderBg: '#DDE4EC', gridBg: '#FFFFFF', gridEmptyBg: '#F5F4EE', gridWeekendBg: '#F1F3F6',
+      border: '#CCD5E0', accent: '#3D6593', weekendText: '#B44A56', weekdayText: '#5F7088',
+      modalBg: '#FFFFFF', modalHeaderBg: '#E9EDF2', inputBg: '#FFFFFF', inputBorder: '#CCD5E0', danger: '#C1525D',
+      onAccent: '#FFFFFF'
+    }
+  },
+  lavender: {
+    id: 'lavender',
+    name: '薰衣草',
+    colors: {
+      bg: '#F8F6FC', text: '#463F5C', secondaryText: '#736B88', headerBg: '#F0ECF8',
+      gridHeaderBg: '#E6E0F3', gridBg: '#FFFFFF', gridEmptyBg: '#F8F6FC', gridWeekendBg: '#F5F1FA',
+      border: '#DAD2EC', accent: '#7C67B8', weekendText: '#B04978', weekdayText: '#796E9C',
+      modalBg: '#FFFFFF', modalHeaderBg: '#F0ECF8', inputBg: '#FFFFFF', inputBorder: '#DAD2EC', danger: '#C44D70',
+      onAccent: '#FFFFFF'
+    }
+  },
+  peach: {
+    id: 'peach',
+    name: '蜜桃夕陽',
+    colors: {
+      bg: '#FFF8F2', text: '#5A4238', secondaryText: '#846B5E', headerBg: '#FFEFE4',
+      gridHeaderBg: '#FCE3D3', gridBg: '#FFFFFF', gridEmptyBg: '#FFF8F2', gridWeekendBg: '#FFF3EA',
+      border: '#F2D3BF', accent: '#C54F35', weekendText: '#C14343', weekdayText: '#94705D',
+      modalBg: '#FFFFFF', modalHeaderBg: '#FFEFE4', inputBg: '#FFFFFF', inputBorder: '#F2D3BF', danger: '#CD4848',
+      onAccent: '#FFFFFF'
+    }
+  },
+  morandi: {
+    id: 'morandi',
+    name: '莫蘭迪',
+    colors: {
+      bg: '#F4F2EF', text: '#4E4B4A', secondaryText: '#6F6B68', headerBg: '#EAE7E3',
+      gridHeaderBg: '#DEDAD6', gridBg: '#FDFCFB', gridEmptyBg: '#F4F2EF', gridWeekendBg: '#F0EDEA',
+      border: '#D3CEC9', accent: '#63787B', weekendText: '#9B575C', weekdayText: '#716E6A',
+      modalBg: '#FFFFFF', modalHeaderBg: '#EAE7E3', inputBg: '#FFFFFF', inputBorder: '#D3CEC9', danger: '#AF5F5F',
+      onAccent: '#FFFFFF'
+    }
+  },
+  forest: {
+    id: 'forest',
+    name: '森林木屋',
+    colors: {
+      bg: '#F7F4EC', text: '#3A4234', secondaryText: '#786A57', headerBg: '#EFE9DB',
+      gridHeaderBg: '#E4DCC8', gridBg: '#FFFEFA', gridEmptyBg: '#F7F4EC', gridWeekendBg: '#F4EFE3',
+      border: '#D9CFB8', accent: '#2F6B4F', weekendText: '#A85334', weekdayText: '#7B6C54',
+      modalBg: '#FFFFFF', modalHeaderBg: '#EFE9DB', inputBg: '#FFFFFF', inputBorder: '#D9CFB8', danger: '#BA5640',
+      onAccent: '#FFFFFF'
+    }
+  },
+  starry: {
+    id: 'starry',
+    name: '星空',
+    dark: true,
+    colors: {
+      bg: '#0E1022', text: '#E4E7F5', secondaryText: '#8F96B8', headerBg: '#141833',
+      gridHeaderBg: '#1B2040', gridBg: '#151933', gridEmptyBg: '#101329', gridWeekendBg: '#1A1B3A',
+      border: '#2B3158', accent: '#F2C96B', weekendText: '#F09AB0', weekdayText: '#9AA2C9',
+      modalBg: '#181C38', modalHeaderBg: '#1F2446', inputBg: '#1F2446', inputBorder: '#394070', danger: '#F08A9B',
+      onAccent: '#1B1730'
+    }
   }
 };
 
@@ -299,6 +382,73 @@ class ErrorBoundary extends React.Component {
   }
 }
 
+// --- 主題預覽卡（設定 → 主題風格）---
+// 用那個主題自己的顏色畫一小塊月曆：標題列、平日／週末格子、今天的圓圈、行程條，
+// 不用切換就看得出整體是什麼樣子。
+const ThemePreviewCard = ({ t, selected, ringColor, ringOffsetColor, onSelect }) => {
+  const c = t.colors;
+  const cells = [
+    { day: 7, bar: c.weekdayText },
+    { day: 8, today: true },
+    { day: 9, weekend: true, bar: c.accent },
+    { day: 10, weekend: true, red: true },
+  ];
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-pressed={selected}
+      aria-label={`主題：${t.name}`}
+      className={`relative rounded-xl border overflow-hidden flex flex-col transition-all active:scale-95 ${selected ? 'ring-2 ring-offset-1' : 'hover:scale-105'}`}
+      style={{
+        backgroundColor: c.bg,
+        borderColor: c.border,
+        '--tw-ring-color': ringColor,
+        '--tw-ring-offset-color': ringOffsetColor
+      }}
+    >
+      <div className="h-3.5 w-full flex items-center justify-between px-1.5" style={{ backgroundColor: c.headerBg }}>
+        <span className="block h-1 w-6 rounded-full" style={{ backgroundColor: c.text, opacity: 0.6 }} />
+        <span className="block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: c.accent }} />
+      </div>
+      <div className="w-full grid grid-cols-4" style={{ borderTop: `1px solid ${c.border}`, borderBottom: `1px solid ${c.border}` }}>
+        {cells.map((cell, i) => (
+          <div
+            key={cell.day}
+            className="h-8 flex flex-col items-center pt-0.5 gap-0.5"
+            style={{ backgroundColor: cell.weekend ? c.gridWeekendBg : c.gridBg, borderLeft: i === 0 ? 'none' : `1px solid ${c.border}` }}
+          >
+            <span
+              className="h-3.5 w-3.5 rounded-full flex items-center justify-center text-[9px] leading-none font-bold font-num-naikai"
+              style={{
+                backgroundColor: cell.today ? c.accent : 'transparent',
+                color: cell.today ? c.onAccent : cell.red ? c.weekendText : c.text
+              }}
+            >
+              {cell.day}
+            </span>
+            {cell.bar && <span className="block h-1.5 w-4/5 rounded-sm" style={{ backgroundColor: cell.bar }} />}
+          </div>
+        ))}
+      </div>
+      <span className="block w-full px-1 py-1 text-[10px] font-bold text-center truncate" style={{ color: c.text }}>{t.name}</span>
+      {selected && (
+        <span className="absolute top-0.5 right-0.5 h-3.5 w-3.5 rounded-full flex items-center justify-center shadow" style={{ backgroundColor: c.accent, color: c.onAccent }}>
+          <Check className="w-2.5 h-2.5" strokeWidth={3.5} />
+        </span>
+      )}
+    </button>
+  );
+};
+
+// 「跳到指定年月」選單可以選的年份範圍
+const PICKER_MIN_YEAR = 1950;
+const PICKER_MAX_YEAR = 2100;
+const PICKER_YEARS = Array.from({ length: PICKER_MAX_YEAR - PICKER_MIN_YEAR + 1 }, (_, i) => PICKER_MIN_YEAR + i);
+
+// 搜尋結果每一區最多先畫幾列（再多就請使用者多打幾個字縮小範圍）
+const SEARCH_ROWS_PER_SECTION = 40;
+
 // --- Toast Component ---
 const ToastContainer = ({ toasts }) => {
   return (
@@ -415,6 +565,14 @@ const App = () => {
   const [isDayViewModalOpen, setIsDayViewModalOpen] = useState(false); 
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false); 
   const [isUpcomingModalOpen, setIsUpcomingModalOpen] = useState(false);
+  // 搜尋行程／跳到指定年月（入口在右下角「+」旁邊的小膠囊）
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef(null);
+  const [isMonthPickerOpen, setIsMonthPickerOpen] = useState(false);
+  const [pickerYear, setPickerYear] = useState(() => new Date().getFullYear());
+  // 月曆格子是否顯示農曆（預設關，設定裡可以開）
+  const [showLunar, setShowLunar] = useState(() => safeStorage.getItem('bibi_show_lunar') === '1');
 
   const [viewingDate, setViewingDate] = useState(null);
   const [editingId, setEditingId] = useState(null);
@@ -528,6 +686,8 @@ const App = () => {
       if (e.key !== 'Escape') return;
       if (showIOSInstallGuide) setShowIOSInstallGuide(false);
       else if (isEditModalOpen) setIsEditModalOpen(false);
+      else if (isSearchOpen) setIsSearchOpen(false);
+      else if (isMonthPickerOpen) setIsMonthPickerOpen(false);
       else if (isUpcomingModalOpen) setIsUpcomingModalOpen(false);
       else if (isDayViewModalOpen) setIsDayViewModalOpen(false);
       else if (isSettingsModalOpen) setIsSettingsModalOpen(false);
@@ -537,7 +697,29 @@ const App = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isEditModalOpen, isUpcomingModalOpen, isDayViewModalOpen, isSettingsModalOpen, holidayType, showIOSInstallGuide, editingExpense, view]);
+  }, [isEditModalOpen, isSearchOpen, isMonthPickerOpen, isUpcomingModalOpen, isDayViewModalOpen, isSettingsModalOpen, holidayType, showIOSInstallGuide, editingExpense, view]);
+
+  // 電腦鍵盤快捷鍵：← → 換月、T 回到今天、/ 搜尋行程、G 跳到指定年月。
+  // 只在月曆畫面、沒開任何視窗、也不是正在輸入框裡打字的時候才有作用。
+  useEffect(() => {
+    const onKey = (e) => {
+      if (loading || view !== 'calendar') return;
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      if (isEditModalOpen || isSearchOpen || isMonthPickerOpen || isUpcomingModalOpen || isDayViewModalOpen || isSettingsModalOpen || showIOSInstallGuide || holidayType) return;
+      const el = e.target;
+      if (el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))) return;
+      const key = typeof e.key === 'string' && e.key.length === 1 ? e.key.toLowerCase() : e.key;
+      if (key === 'ArrowLeft') handlePrevMonth();
+      else if (key === 'ArrowRight') handleNextMonth();
+      else if (key === 't') handleToday();
+      else if (key === '/') openSearch();
+      else if (key === 'g') openMonthPicker();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [loading, view, currentDate, isEditModalOpen, isSearchOpen, isMonthPickerOpen, isUpcomingModalOpen, isDayViewModalOpen, isSettingsModalOpen, showIOSInstallGuide, holidayType]);
 
   const handleInstallApp = async () => {
     if (!deferredPrompt) return;
@@ -1008,13 +1190,85 @@ const App = () => {
       setCurrentDate(new Date());
   };
 
+  // === 搜尋行程：只在已經載入的行程裡找，不另外讀資料庫 ===
+  const openSearch = () => {
+    triggerHaptic();
+    setIsSearchOpen(true);
+  };
+
+  const searchResults = useMemo(
+    () => (isSearchOpen ? searchEvents(events, searchQuery, formatDate(new Date())) : null),
+    [isSearchOpen, events, searchQuery]
+  );
+
+  // 打開搜尋時把上次留著的字全選起來：直接打字就換成新的，想沿用也還在
+  useEffect(() => {
+    if (!isSearchOpen) return;
+    const el = searchInputRef.current;
+    if (el) { el.focus(); el.select(); }
+  }, [isSearchOpen]);
+
+  // 點搜尋結果：月曆先翻到那筆行程所在的月份，再打開行程
+  const openFromSearch = (ev) => {
+    const [y, m] = ev.startDate.split('-').map(Number);
+    if (y && m && (y !== currentDate.getFullYear() || m - 1 !== currentDate.getMonth())) {
+      setSlideDirection('');
+      setAnimationKey(prev => prev + 1);
+      setCurrentDate(new Date(y, m - 1, 1));
+    }
+    setIsSearchOpen(false);
+    openEditModal(null, ev);
+  };
+
+  // === 跳到指定年月 ===
+  const openMonthPicker = () => {
+    triggerHaptic();
+    setPickerYear(Math.min(PICKER_MAX_YEAR, Math.max(PICKER_MIN_YEAR, currentDate.getFullYear())));
+    setIsMonthPickerOpen(true);
+  };
+
+  const jumpToMonth = (targetYear, targetMonth) => {
+    triggerHaptic();
+    const diff = (targetYear * 12 + targetMonth) - (currentDate.getFullYear() * 12 + currentDate.getMonth());
+    setSlideDirection(diff > 0 ? 'slide-in-right' : diff < 0 ? 'slide-in-left' : '');
+    setAnimationKey(prev => prev + 1);
+    setCurrentDate(new Date(targetYear, targetMonth, 1));
+    setIsMonthPickerOpen(false);
+  };
+
+  // 選單上那一年，每個月各有幾筆行程（跨月的行程每個月都算），用來在月份上點一個小圓點
+  const pickerMonthCounts = useMemo(() => {
+    if (!isMonthPickerOpen) return null;
+    const counts = new Array(12).fill(0);
+    for (const ev of events) {
+      if (typeof ev.startDate !== 'string' || !ev.startDate) continue;
+      const startKey = ev.startDate.slice(0, 7);
+      const endKey = ((typeof ev.endDate === 'string' && ev.endDate) || ev.startDate).slice(0, 7);
+      for (let m = 0; m < 12; m++) {
+        const key = `${pickerYear}-${String(m + 1).padStart(2, '0')}`;
+        if (startKey <= key && endKey >= key) counts[m] += 1;
+      }
+    }
+    return counts;
+  }, [isMonthPickerOpen, events, pickerYear]);
+
+  // === 農曆顯示開關（只存在這台裝置上）===
+  const toggleLunar = () => {
+    triggerHaptic();
+    const next = !showLunar;
+    setShowLunar(next);
+    if (next) safeStorage.setItem('bibi_show_lunar', '1');
+    else safeStorage.removeItem('bibi_show_lunar');
+    addToast(next ? '月曆會顯示農曆 🌙' : '已關閉農曆顯示');
+  };
+
   const onTouchStart = (e) => { touchEndX.current = null; touchStartX.current = e.targetTouches[0].clientX; };
   const onTouchMove = (e) => { touchEndX.current = e.targetTouches[0].clientX; };
   const onTouchEnd = () => {
     if (!touchStartX.current || !touchEndX.current) return;
     const distance = touchStartX.current - touchEndX.current;
     if (view !== 'calendar') return; // 帳務頁不做月份滑動
-    if (isEditModalOpen || isDayViewModalOpen || isSettingsModalOpen || isUpcomingModalOpen) return;
+    if (isEditModalOpen || isDayViewModalOpen || isSettingsModalOpen || isUpcomingModalOpen || isSearchOpen || isMonthPickerOpen) return;
     if (distance > minSwipeDistance) handleNextMonth();
     if (distance < -minSwipeDistance) handlePrevMonth();
   };
@@ -1328,6 +1582,12 @@ const App = () => {
           // 國定假日 + 週日用 weekendText 色 (週六照常)
           const dateTextColor = (isHoliday || dayOfWeek === 6) ? theme.colors.weekendText : theme.colors.text;
 
+          // 農曆小字（設定裡開了才有）：初一顯示月名，其他日顯示初二…三十
+          const lunarText = (showLunar && hasDate) ? lunarLabel(cell.fullDate) : '';
+          const lunarIsMonthStart = lunarText.endsWith('月');
+          // 今天的圓圈底下要放農曆時，圓圈縮小一點、往上靠 1px，字才不會壓在圓圈上（佔的高度一樣是 28px）
+          const dayNumberSize = (isToday && lunarText && !isHoliday) ? 'h-6 w-6 mt-px mb-[3px]' : 'h-7 w-7';
+
           return (
             <div 
               key={idx} 
@@ -1339,7 +1599,7 @@ const App = () => {
               {hasDate && (
                 <div className="flex flex-col items-center pt-1 mb-0.5 px-0 min-h-[38px] justify-start">
                    <span 
-                     className={`text-lg sm:text-xl font-bold font-num-naikai h-7 w-7 flex items-center justify-center rounded-full transition-all ${isToday ? 'shadow-md' : ''}`}
+                     className={`text-lg sm:text-xl font-bold font-num-naikai ${dayNumberSize} flex items-center justify-center rounded-full transition-all ${isToday ? 'shadow-md' : ''}`}
                      style={{ backgroundColor: isToday ? theme.colors.accent : 'transparent', color: isToday ? theme.colors.onAccent : dateTextColor }}
                    >
                      {cell.day}
@@ -1347,6 +1607,16 @@ const App = () => {
                    {(isHoliday) && (
                      <span className="text-[10px] text-[#9F1239] font-medium -mt-1 truncate max-w-full px-1 leading-tight flex items-center justify-center" style={{ color: theme.colors.weekendText }}>
                        {holidayInfo.name}
+                       {/* 假日名稱優先；格子夠寬（平板、電腦）才把農曆接在後面 */}
+                       {lunarText ? <span className="hidden sm:inline ml-1.5 font-normal" style={{ color: theme.colors.secondaryText }}>{lunarText}</span> : null}
+                     </span>
+                   )}
+                   {(!isHoliday && lunarText) && (
+                     <span
+                       className={`text-[10px] h-[10px] -mt-1 max-w-full px-1 leading-none whitespace-nowrap flex items-center justify-center ${lunarIsMonthStart ? 'font-bold' : 'font-medium'}`}
+                       style={{ color: lunarIsMonthStart ? theme.colors.text : theme.colors.secondaryText }}
+                     >
+                       {lunarText}
                      </span>
                    )}
                 </div>
@@ -1425,6 +1695,38 @@ const App = () => {
             </div>
           )
         })}
+      </div>
+
+      {/* 「+」左邊的小膠囊：搜尋行程、跳到指定年月。
+          標題列在手機上已經排滿了，所以放在這裡；月曆最後一列的週三～週日永遠是空格，不會擋到日期。 */}
+      <div
+        className="fixed z-40 flex items-center rounded-full border shadow-lg"
+        style={{
+          right: 'calc(max(16px, env(safe-area-inset-right)) + 66px)',
+          bottom: 'calc(max(16px, env(safe-area-inset-bottom)) + 16px)',
+          backgroundColor: theme.colors.modalBg,
+          borderColor: theme.colors.border,
+        }}
+      >
+        <button
+          onClick={openSearch}
+          className="h-10 w-11 pl-1 flex items-center justify-center rounded-l-full hover:brightness-95 active:scale-95 transition-all"
+          style={{ color: theme.colors.secondaryText }}
+          aria-label="搜尋行程"
+          title="搜尋行程（/）"
+        >
+          <Search className="w-5 h-5" />
+        </button>
+        <span className="h-5 w-px" style={{ backgroundColor: theme.colors.border }} aria-hidden />
+        <button
+          onClick={openMonthPicker}
+          className="h-10 w-11 pr-1 flex items-center justify-center rounded-r-full hover:brightness-95 active:scale-95 transition-all"
+          style={{ color: theme.colors.secondaryText }}
+          aria-label="跳到指定年月"
+          title="跳到指定年月（G）"
+        >
+          <CalendarSearch className="w-5 h-5" />
+        </button>
       </div>
 
       {/* 浮動 + 新增按鈕（右下角）— 點開「新增行程」直接給今天 */}
@@ -1991,24 +2293,45 @@ const App = () => {
                 {/* Theme Switcher */}
                 <div className="space-y-2">
                   <label className="text-xs font-bold uppercase flex items-center gap-1" style={{ color: theme.colors.secondaryText }}><Palette className="w-3 h-3"/> 主題風格</label>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-3 gap-2">
                     {Object.values(THEMES).map(t => (
-                      <button 
-                        key={t.id} 
-                        onClick={() => changeTheme(t.id)}
-                        className={`p-2 rounded-xl border flex flex-col items-center gap-1 transition-all active:scale-95 ${currentThemeId === t.id ? 'ring-2 ring-offset-1' : 'hover:scale-105'}`}
-                        style={{
-                          backgroundColor: t.colors.bg,
-                          borderColor: t.colors.border,
-                          '--tw-ring-color': theme.colors.accent,
-                          '--tw-ring-offset-color': theme.colors.modalBg
-                        }}
-                      >
-                        <div className="w-6 h-6 rounded-full border shadow-sm" style={{ backgroundColor: t.colors.accent }}></div>
-                        <span className="text-[10px] font-bold" style={{ color: t.colors.text }}>{t.name}</span>
-                      </button>
+                      <ThemePreviewCard
+                        key={t.id}
+                        t={t}
+                        selected={currentThemeId === t.id}
+                        ringColor={theme.colors.accent}
+                        ringOffsetColor={theme.colors.modalBg}
+                        onSelect={() => changeTheme(t.id)}
+                      />
                     ))}
                   </div>
+                </div>
+
+                {/* 月曆顯示：農曆開關（只存在這台裝置，預設關） */}
+                <div className="space-y-2">
+                  <label className="text-xs font-bold uppercase flex items-center gap-1" style={{ color: theme.colors.secondaryText }}><Moon className="w-3 h-3"/> 月曆顯示</label>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={showLunar}
+                    onClick={toggleLunar}
+                    className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border text-left transition-all active:scale-[0.98]"
+                    style={{ backgroundColor: theme.colors.inputBg, borderColor: theme.colors.border }}
+                  >
+                    <span className="min-w-0">
+                      <span className="block text-sm font-bold" style={{ color: theme.colors.text }}>顯示農曆</span>
+                      <span className="block text-[11px] leading-snug" style={{ color: theme.colors.secondaryText }}>日期下面用小字顯示初一、十五…</span>
+                    </span>
+                    <span className="relative shrink-0 h-6 w-10 rounded-full transition-colors" style={{ backgroundColor: showLunar ? theme.colors.accent : theme.colors.inputBorder }}>
+                      <span
+                        className="absolute top-0.5 left-0.5 h-5 w-5 rounded-full shadow transition-transform"
+                        style={{
+                          backgroundColor: showLunar ? theme.colors.onAccent : (theme.dark ? theme.colors.secondaryText : '#FFFFFF'),
+                          transform: showLunar ? 'translateX(16px)' : 'none'
+                        }}
+                      />
+                    </span>
+                  </button>
                 </div>
 
                 <hr style={{ borderColor: theme.colors.border }} />
@@ -2204,6 +2527,9 @@ const App = () => {
                        ? new Date(viewingDate + 'T00:00:00').toLocaleDateString('zh-TW', { weekday: 'long' }) 
                        : ''}
                    </span>
+                   {showLunar && lunarFullText(viewingDate) ? (
+                     <span className="text-xs font-bold whitespace-nowrap" style={{ color: theme.colors.secondaryText }}>農曆{lunarFullText(viewingDate)}</span>
+                   ) : null}
                  </div>
                  <button onClick={() => setIsDayViewModalOpen(false)} className="p-1.5 rounded-full transition-colors hover:opacity-70 active:scale-95" style={{ color: theme.colors.secondaryText }}><X className="w-5 h-5" /></button>
               </div>
@@ -2358,6 +2684,213 @@ const App = () => {
                  )}
               </div>
            </div>
+        </div>
+      )}
+
+      {/* 搜尋行程：靠上顯示，手機鍵盤跳出來時輸入框和結果才不會被擋住 */}
+      {isSearchOpen && (() => {
+        const res = searchResults || { terms: [], total: 0, upcoming: [], past: [] };
+        const hasQuery = res.terms.length > 0;
+        const today = formatDate(new Date());
+        const mark = (text) => splitHighlight(text, res.terms).map((part, i) => (
+          part.hit
+            ? <mark key={i} className="rounded-sm" style={{ backgroundColor: theme.colors.accent + '33', boxShadow: `inset 0 -2px 0 ${theme.colors.accent}`, color: 'inherit' }}>{part.text}</mark>
+            : <React.Fragment key={i}>{part.text}</React.Fragment>
+        ));
+        const weekdayOf = (dateStr) => new Date(dateStr + 'T00:00:00').toLocaleDateString('zh-TW', { weekday: 'short' });
+        // 沒有結束日期（或不是文字）的舊資料，當成只有開始那一天
+        const endDateOf = (ev) => (typeof ev.endDate === 'string' && ev.endDate) || ev.startDate;
+        const dateTextOf = (ev) => {
+          const end = endDateOf(ev);
+          if (end === ev.startDate) return `${ev.startDate} (${weekdayOf(ev.startDate)})`;
+          return `${ev.startDate} ~ ${end.slice(0, 4) === ev.startDate.slice(0, 4) ? end.slice(5) : end}`;
+        };
+        // 「今天／明天／N 天後／N 天前」：一個月內的才標，太遠的看日期就好
+        const relativeOf = (ev) => {
+          const end = endDateOf(ev);
+          if (ev.startDate <= today && end >= today) return ev.startDate === end ? '今天' : '進行中';
+          const diff = dateStrDiffDays(ev.startDate > today ? ev.startDate : end, today);
+          if (diff === 1) return '明天';
+          if (diff > 1 && diff <= 31) return `${diff} 天後`;
+          if (diff === -1) return '昨天';
+          if (diff < -1 && diff >= -31) return `${-diff} 天前`;
+          return '';
+        };
+        const renderRow = ({ event: ev, count }) => {
+          const colorObj = TECHO_COLORS[ev.color] || TECHO_COLORS.latte;
+          const ownerLabel = ev.eventType === 'me' ? roleSettings.role1 : ev.eventType === 'partner' ? roleSettings.role2 : '共同';
+          const relative = relativeOf(ev);
+          const desc = snippetAround(ev.description, res.terms);
+          return (
+            <div key={ev.id} onClick={() => openFromSearch(ev)} className="p-3 rounded-xl border shadow-sm flex items-start gap-3 cursor-pointer hover:shadow-md transition-shadow active:scale-[0.98]" style={{ backgroundColor: theme.colors.inputBg, borderColor: theme.colors.border }}>
+              <div className="w-3 h-3 rounded-full shrink-0 mt-1.5" style={{ backgroundColor: colorObj.hex }}></div>
+              <div className="flex-1 min-w-0">
+                <div className="flex justify-between items-start">
+                  <h4 className="font-bold truncate" style={{ color: theme.colors.text }}>{mark(ev.title)}</h4>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded ml-2 whitespace-nowrap" style={{ backgroundColor: theme.colors.gridHeaderBg, color: theme.colors.secondaryText }}>{ownerLabel}</span>
+                </div>
+                <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs" style={{ color: theme.colors.secondaryText }}>
+                  <span className="font-bold font-num-naikai text-sm">{dateTextOf(ev)}</span>
+                  {ev.isAllDay ? <span className="px-1.5 rounded" style={{ backgroundColor: theme.colors.inputBorder, color: theme.colors.text }}>全天</span> : <span className="font-bold font-num-naikai text-sm">{ev.startTime} - {ev.endTime}</span>}
+                  {relative && <span className="font-bold" style={{ color: theme.colors.text }}>{relative}</span>}
+                  {count > 1 && <span className="px-1.5 rounded" style={{ backgroundColor: theme.colors.gridHeaderBg, color: theme.colors.text }}>重複・共 {count} 次</span>}
+                </div>
+                {desc && (
+                  <p className="mt-1.5 text-xs break-words leading-snug" style={{ color: theme.colors.secondaryText }}>{mark(desc)}</p>
+                )}
+              </div>
+            </div>
+          );
+        };
+        const renderSection = (title, rows) => rows.length > 0 && (
+          <div className="space-y-2">
+            <div className="py-1 px-2 text-xs font-bold rounded-md shadow-sm flex justify-between" style={{ backgroundColor: theme.colors.accent, color: theme.colors.onAccent }}>
+              <span>{title}</span>
+              <span className="font-num-naikai">{rows.length}</span>
+            </div>
+            {rows.slice(0, SEARCH_ROWS_PER_SECTION).map(renderRow)}
+            {rows.length > SEARCH_ROWS_PER_SECTION && (
+              <p className="text-xs text-center py-1" style={{ color: theme.colors.secondaryText }}>還有 {rows.length - SEARCH_ROWS_PER_SECTION} 筆，多打幾個字可以縮小範圍</p>
+            )}
+          </div>
+        );
+        return (
+          <div className="fixed inset-0 z-50 flex items-start justify-center backdrop-blur-[2px] px-4 pb-4 pt-[calc(env(safe-area-inset-top)+16px)] sm:pt-[10vh]" style={{ backgroundColor: theme.colors.text + '30' }}>
+            <div className="w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden border flex flex-col max-h-[80vh] modal-enter" style={{ backgroundColor: theme.colors.modalBg, borderColor: theme.colors.border }}>
+              <div className="px-4 py-3 border-b flex items-center gap-2 shrink-0 flex-none" style={{ backgroundColor: theme.colors.modalHeaderBg, borderColor: theme.colors.border }}>
+                <Search className="w-5 h-5 shrink-0" style={{ color: theme.colors.accent }} />
+                <input
+                  type="text"
+                  inputMode="search"
+                  enterKeyHint="search"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={searchQuery}
+                  ref={searchInputRef}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    // 手機：按鍵盤上的「搜尋」就收起鍵盤，被鍵盤擋住的那幾筆結果才看得到。
+                    // 還在選字（注音、倉頡）時的 Enter 不算；電腦上按 Enter 不做事，游標留著可以繼續打。
+                    if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) e.currentTarget.blur();
+                  }}
+                  placeholder="搜尋行程標題或說明…"
+                  aria-label="搜尋行程"
+                  className="flex-1 min-w-0 bg-transparent outline-none text-base font-bold py-1"
+                  style={{ color: theme.colors.text }}
+                  autoFocus
+                />
+                {searchQuery && (
+                  <button onClick={() => { setSearchQuery(''); searchInputRef.current?.focus(); }} className="px-2 py-1 text-xs font-bold rounded-lg hover:opacity-70 active:scale-95 shrink-0" style={{ backgroundColor: theme.colors.gridHeaderBg, color: theme.colors.secondaryText }}>清除</button>
+                )}
+                <button onClick={() => setIsSearchOpen(false)} className="p-1.5 rounded-full transition-colors hover:opacity-70 active:scale-95 shrink-0" style={{ color: theme.colors.secondaryText }} aria-label="關閉搜尋"><X className="w-5 h-5" /></button>
+              </div>
+              {/* 手指在結果清單上滑動時也收起鍵盤（跟手機內建的搜尋一樣），下面幾筆才不會一直被鍵盤擋住 */}
+              <div
+                className="p-4 overflow-y-auto flex-1 space-y-4"
+                style={{ backgroundColor: theme.colors.modalHeaderBg }}
+                onTouchMove={() => { const el = searchInputRef.current; if (el && document.activeElement === el) el.blur(); }}
+              >
+                {!hasQuery ? (
+                  <div className="flex flex-col items-center justify-center py-8 text-center" style={{ color: theme.colors.secondaryText }}>
+                    <Search className="w-9 h-9 mb-2 opacity-50" />
+                    <p className="text-sm font-bold">輸入關鍵字，找標題或說明裡有這些字的行程</p>
+                    <p className="text-xs mt-1 opacity-80">用空白隔開可以一次找多個字，例如「牙醫 回診」</p>
+                  </div>
+                ) : res.total === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-8 text-center" style={{ color: theme.colors.secondaryText }}>
+                    <Coffee className="w-9 h-9 mb-2 opacity-50" />
+                    <p className="text-sm font-bold break-all">找不到「{searchQuery.trim()}」的行程</p>
+                    <p className="text-xs mt-1 opacity-80">換個字試試看，或是少打幾個字</p>
+                  </div>
+                ) : (
+                  <>
+                    {renderSection('即將到來', res.upcoming)}
+                    {renderSection('已過去', res.past)}
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 跳到指定年月 */}
+      {isMonthPickerOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center backdrop-blur-[2px] p-4" style={{ backgroundColor: theme.colors.text + '30' }}>
+          <div className="w-full max-w-xs rounded-2xl shadow-2xl overflow-hidden border flex flex-col modal-enter" style={{ backgroundColor: theme.colors.modalBg, borderColor: theme.colors.border }}>
+            <div className="px-5 py-4 border-b flex justify-between items-center shrink-0 flex-none" style={{ backgroundColor: theme.colors.modalHeaderBg, borderColor: theme.colors.border }}>
+              <h3 className="font-bold flex items-center gap-2" style={{ color: theme.colors.text }}>
+                <CalendarSearch className="w-5 h-5" style={{ color: theme.colors.accent }} /> 跳到指定年月
+              </h3>
+              <button onClick={() => setIsMonthPickerOpen(false)} className="p-1.5 rounded-full transition-colors hover:opacity-70 active:scale-95" style={{ color: theme.colors.secondaryText }} aria-label="關閉"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="p-4 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  onClick={() => setPickerYear(y => Math.max(PICKER_MIN_YEAR, y - 1))}
+                  disabled={pickerYear <= PICKER_MIN_YEAR}
+                  className="p-2 rounded-xl border hover:brightness-95 active:scale-95 transition-all disabled:opacity-30"
+                  style={{ backgroundColor: theme.colors.inputBg, borderColor: theme.colors.border, color: theme.colors.secondaryText }}
+                  aria-label="上一年"
+                ><ChevronLeft className="w-5 h-5" /></button>
+                <select
+                  value={pickerYear}
+                  onChange={(e) => setPickerYear(Number(e.target.value))}
+                  className="text-2xl font-bold font-num-naikai bg-transparent outline-none text-center cursor-pointer rounded-lg px-2 py-1"
+                  style={{ color: theme.colors.text, colorScheme: theme.dark ? 'dark' : 'light' }}
+                  aria-label="年份"
+                >
+                  {PICKER_YEARS.map(y => <option key={y} value={y}>{y} 年</option>)}
+                </select>
+                <button
+                  onClick={() => setPickerYear(y => Math.min(PICKER_MAX_YEAR, y + 1))}
+                  disabled={pickerYear >= PICKER_MAX_YEAR}
+                  className="p-2 rounded-xl border hover:brightness-95 active:scale-95 transition-all disabled:opacity-30"
+                  style={{ backgroundColor: theme.colors.inputBg, borderColor: theme.colors.border, color: theme.colors.secondaryText }}
+                  aria-label="下一年"
+                ><ChevronRight className="w-5 h-5" /></button>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {Array.from({ length: 12 }, (_, m) => {
+                  const isViewing = pickerYear === year && m === month;
+                  const isThisMonth = pickerYear === now.getFullYear() && m === now.getMonth();
+                  const count = pickerMonthCounts ? pickerMonthCounts[m] : 0;
+                  return (
+                    <button
+                      key={m}
+                      onClick={() => jumpToMonth(pickerYear, m)}
+                      className="relative h-12 rounded-xl border font-bold font-num-naikai text-base flex flex-col items-center justify-center hover:brightness-95 active:scale-95 transition-all"
+                      style={{
+                        backgroundColor: isViewing ? theme.colors.accent : theme.colors.inputBg,
+                        color: isViewing ? theme.colors.onAccent : theme.colors.text,
+                        borderColor: (isViewing || isThisMonth) ? theme.colors.accent : theme.colors.border,
+                        borderWidth: isThisMonth && !isViewing ? 2 : 1,
+                      }}
+                      aria-label={`${pickerYear} 年 ${m + 1} 月${isThisMonth ? '（本月）' : ''}${count > 0 ? `，${count} 筆行程` : ''}`}
+                      aria-current={isViewing ? 'true' : undefined}
+                    >
+                      <span className="leading-none">{m + 1}月</span>
+                      <span className="mt-1 h-1 w-1 rounded-full" style={{ backgroundColor: count > 0 ? (isViewing ? theme.colors.onAccent : theme.colors.accent) : 'transparent' }} />
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-[11px] flex items-center gap-1.5" style={{ color: theme.colors.secondaryText }}>
+                  <span className="inline-block h-1 w-1 rounded-full" style={{ backgroundColor: theme.colors.accent }} /> 有行程的月份
+                </p>
+                <button
+                  onClick={() => { setIsMonthPickerOpen(false); handleToday(); }}
+                  className="px-3 py-2 text-xs font-bold rounded-lg shadow-sm active:scale-95 transition-all flex items-center gap-1 hover:opacity-90"
+                  style={{ backgroundColor: theme.colors.accent, color: theme.colors.onAccent }}
+                >
+                  <Calendar className="w-3.5 h-3.5" /> 回到今天
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>
