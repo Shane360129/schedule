@@ -94,15 +94,28 @@ async function openaiResponses(input, tools, model = 'gpt-4o-mini', toolChoice =
 
 // Firebase Functions runtime is UTC. 所有日期計算都要明確指定 Asia/Taipei，
 // 不能用 Date.prototype.getHours/getDate (它們會回傳 UTC 值)。
+// 格式器只建一次重複用：建一個 Intl.DateTimeFormat 比用它格式化一次日期貴得多，
+// 而這幾個函式每處理一則訊息都會被叫很多次。
+const TAIPEI_DATE_FMT = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: TAIPEI_TZ,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+const TAIPEI_WEEKDAY_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: TAIPEI_TZ,
+  weekday: 'short',
+});
+const TAIPEI_LABEL_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: TAIPEI_TZ,
+  month: 'numeric',
+  day: 'numeric',
+  weekday: 'short',
+});
+
 function formatDateTW(d) {
   // YYYY-MM-DD in Asia/Taipei timezone（用 sv-SE 取 ISO-like 格式）
-  const fmt = new Intl.DateTimeFormat('sv-SE', {
-    timeZone: TAIPEI_TZ,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  });
-  return fmt.format(d);
+  return TAIPEI_DATE_FMT.format(d);
 }
 
 function taipeiMidnight(dateStr) {
@@ -117,12 +130,8 @@ function taipeiEventStart(dateStr, timeStr) {
 
 function getDayOfWeekTaipei(d) {
   // 0=Sun, 1=Mon, ..., 6=Sat (Taipei 當地)
-  const fmt = new Intl.DateTimeFormat('en-US', {
-    timeZone: TAIPEI_TZ,
-    weekday: 'short',
-  });
   const map = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-  return map[fmt.format(d)];
+  return map[TAIPEI_WEEKDAY_FMT.format(d)];
 }
 
 function shortDateLabel(d) {
@@ -300,13 +309,7 @@ const WEEKDAY_EN_TO_TW = { Sun: '日', Mon: '一', Tue: '二', Wed: '三', Thu: 
 
 function formatDateLabel(d) {
   // 用 Asia/Taipei 取月/日/星期，避免 UTC 偏移導致差一天
-  const fmt = new Intl.DateTimeFormat('en-US', {
-    timeZone: TAIPEI_TZ,
-    month: 'numeric',
-    day: 'numeric',
-    weekday: 'short',
-  });
-  const parts = fmt.formatToParts(d);
+  const parts = TAIPEI_LABEL_FMT.formatToParts(d);
   const month = parts.find((p) => p.type === 'month')?.value;
   const day = parts.find((p) => p.type === 'day')?.value;
   const weekday = parts.find((p) => p.type === 'weekday')?.value;
@@ -2530,8 +2533,26 @@ async function tryCreateExplicit(client, ev, text) {
   ));
 }
 
+// 「角色名 + 範圍」這類訊息，拿掉前面的角色名之後，剩下的一定是「今天 / 本週 / 5月」這種範圍字眼。
+// 所以先看訊息有沒有哪一段結尾是範圍字眼：沒有的話 (一般聊天、其他指令) tryRoleFilteredQuery 一定不成立，
+// 就不用為了比對角色名去讀綁定和角色設定 —— 群組裡每一則訊息都會走到這裡，每則省 2 次讀取。
+// 太長的訊息不檢查，照原本的走；某一段解析出錯 (例如「2026/3」的後半段「26/3」不是合法日期) 也是，
+// 這裡只負責「確定不是」的時候提早結束，其他情況都交給下面原本的判斷。
+function mayBeRoleFilteredQuery(text) {
+  if (text.length > 200) return true;
+  for (let k = 1; k < text.length; k++) {
+    try {
+      if (getRangeFromText(text.slice(k).trim())) return true;
+    } catch (e) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function tryRoleFilteredQuery(client, ev, text) {
   // 「Shane 今天」「阿花 本週」「共同 明天」這類 prefix
+  if (!mayBeRoleFilteredQuery(text)) return false;
   const sourceId = getSourceId(ev);
   const uids = await getBoundUidsForSource(sourceId);
   if (uids.length === 0) return false;
@@ -2819,14 +2840,26 @@ async function isDuplicateWebhookEvent(webhookEventId) {
   if (!webhookEventId) return false;
   const ref = db().collection('artifacts').doc(APP_ID)
     .collection('webhook_dedup').doc(webhookEventId);
+  // create()：文件已經在就會失敗 (ALREADY_EXISTS)，不在就建立，一次寫入就知道是不是重複的。
+  // 原本用 transaction 先讀再寫，每則訊息多 1 次讀取、多來回 1 趟。
+  const { randomUUID } = require('crypto');
+  const nonce = randomUUID();
   try {
-    return await db().runTransaction(async (t) => {
-      const snap = await t.get(ref);
-      if (snap.exists) return true;
-      t.set(ref, { processedAt: admin.firestore.FieldValue.serverTimestamp() });
-      return false;
-    });
+    await ref.create({ processedAt: admin.firestore.FieldValue.serverTimestamp(), nonce });
+    return false;
   } catch (e) {
+    if (e?.code === 6) { // 6 = ALREADY_EXISTS：這個 webhookEventId 已經有紀錄了
+      // 通常是 LINE 重送。但也可能是我們這次的寫入其實成功了、只是回應在半路掉了，SDK 自動重試才撞到
+      // 自己剛寫的那筆 —— 這種不能當成重複 (不然這則訊息就沒人處理了)。用 nonce 分辨是不是自己寫的；
+      // 讀不到就放行。
+      try {
+        const snap = await ref.get();
+        return !(snap.exists && snap.data().nonce === nonce);
+      } catch (readErr) {
+        console.warn('[dedup] failed', readErr?.message);
+        return false;
+      }
+    }
     console.warn('[dedup] failed', e?.message);
     return false; // 失敗就放行，寧可重複處理也別漏掉
   }
