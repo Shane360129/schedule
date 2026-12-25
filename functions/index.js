@@ -9,6 +9,7 @@ const { defineSecret } = require('firebase-functions/params');
 const { setGlobalOptions } = require('firebase-functions/v2');
 const admin = require('firebase-admin');
 const line = require('@line/bot-sdk');
+const { resolveMonthDay, taipeiYearMonth } = require('./taipei-date');
 const { buildICS } = require('./ical');
 const { loadIcalEvents } = require('./ical-events');
 
@@ -844,6 +845,7 @@ function buildEventConfirmFlex(ev, ownerLabel, opts = {}) {
 
 // 解析一個日期 token (從 text 開頭嘗試比對)，
 // 回傳 { date: 'YYYY-MM-DD', consumed: '原始符合的字串' } 或 null。
+// 「26/3」「13月45日」這種不存在的日期也是回 null，不會回一個壞掉的 date。
 function parseDateToken(text, todayStr, todayDow) {
   const dateKeywords = [
     { re: /^(今天|今日)/, days: 0 },
@@ -877,19 +879,10 @@ function parseDateToken(text, todayStr, todayDow) {
     return { date: addDaysStr(todayStr, offset), consumed: m[0] };
   }
   const buildMDDate = (m1, m2, mraw) => {
-    const month = parseInt(m1);
-    const day = parseInt(m2);
-    const [y] = todayStr.split('-').map(Number);
-    const cand = `${y}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    // 只有比今天「明顯過去」(超過 60 天) 才推到明年，
-    // 避免「5/13」today=5/15 被推到明年產生跨年事件
-    const daysDiff = (new Date(cand) - new Date(todayStr)) / 86400000;
-    return {
-      date: daysDiff < -60
-        ? `${y + 1}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-        : cand,
-      consumed: mraw,
-    };
+    // 月、日不存在 (26/3、13/45、2/30…) 時 resolveMonthDay 回 null，這裡也回 null，
+    // 呼叫的地方就當成「沒寫日期」處理。年份怎麼推 (超過 60 天前算明年) 見 taipei-date.js。
+    const date = resolveMonthDay(parseInt(m1, 10), parseInt(m2, 10), todayStr);
+    return date ? { date, consumed: mraw } : null;
   };
   if ((m = text.match(/^(\d{1,2})\/(\d{1,2})/))) {
     return buildMDDate(m[1], m[2], m[0]);
@@ -966,6 +959,10 @@ function parseNaturalEvent(text, roleSettings, todayStr, todayDow) {
             result.endDate = second.date;
           }
           remaining = afterConn.slice(second.consumed.length).trim();
+        } else if (/^\d{1,2}[\/月]\d{1,2}/.test(afterConn)) {
+          // 結束日寫的是日期但不存在 (「5/13到13/45」)：整句當成抓不到日期，
+          // 不要只建第一天、把「到13/45」留在標題裡
+          return null;
         }
       }
     }
@@ -1512,9 +1509,8 @@ async function replyMonthlyStats(client, ev) {
   if (uids.length === 0) {
     return safeReply(client, ev.replyToken, withQuickReply({ type: 'text', text: '尚未綁定行事曆' }));
   }
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = now.getMonth() + 1;
+  // 用台北的年月：這裡跑在 UTC，直接取 getMonth() 的話台北每月 1 號早上 8 點前會算成上個月
+  const { y, m } = taipeiYearMonth(new Date());
   const monthStart = `${y}-${String(m).padStart(2, '0')}-01`;
   const monthEnd = `${y}-${String(m).padStart(2, '0')}-31`;
 
