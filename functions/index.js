@@ -11,6 +11,7 @@ const admin = require('firebase-admin');
 const line = require('@line/bot-sdk');
 const { buildICS } = require('./ical');
 const { loadIcalEvents } = require('./ical-events');
+const { loadEventDocs } = require('./event-range');
 
 admin.initializeApp();
 setGlobalOptions({ region: 'asia-east1', maxInstances: 10 });
@@ -31,6 +32,24 @@ const NOTIFY_PRE_EVENT_REMINDER = false;
 const NOTIFY_WEEKLY_SUNDAY_PREVIEW = false;
 const TAIPEI_TZ = 'Asia/Taipei';
 const db = () => admin.firestore();
+
+// 某個裝置 ID 的行程 collection
+function eventsCol(uid) {
+  return db().collection('artifacts').doc(APP_ID).collection('users').doc(uid).collection('bibi_events');
+}
+
+// 讀出跟 [startStr, endStr] 有重疊的行程 (兩個都是 'YYYY-MM-DD')，回傳文件的陣列，照「開始日 → 文件 ID」排好。
+// 內容和順序跟 where('startDate', '<=', endStr) 查到的一樣，只是不會把早就結束的行程也讀出來 (省讀取量)：
+// 見 event-range.js。沒有 endDate 的舊資料還是會回傳，要不要用由呼叫的地方自己篩，跟原本一樣。
+function loadEventsInRange(uid, startStr, endStr) {
+  return loadEventDocs(eventsCol(uid), startStr, endStr);
+}
+
+// 讀出 startStr 以後還沒結束的全部行程 (不管哪一天開始)，一樣照「開始日 → 文件 ID」排好。
+// 原本是把整本行事曆讀出來再篩，現在早就結束的行程不會被讀到。
+function loadEventsEndingFrom(uid, startStr) {
+  return loadEventDocs(eventsCol(uid), startStr, null, { openEnded: true });
+}
 
 function lineClient() {
   return new line.Client({
@@ -162,14 +181,9 @@ function parseTimeRangeStr(str) {
 
 async function findEventsByDateTitle(uid, dateStr, titleQuery) {
   // 回傳含日期 dateStr 且 title 含 titleQuery 的所有事件 { ref, data }
-  const eventsSnap = await db()
-    .collection('artifacts').doc(APP_ID)
-    .collection('users').doc(uid)
-    .collection('bibi_events')
-    .where('startDate', '<=', dateStr)
-    .get();
+  const eventDocs = await loadEventsInRange(uid, dateStr, dateStr);
   const matches = [];
-  eventsSnap.forEach((d) => {
+  eventDocs.forEach((d) => {
     const e = d.data();
     if (!e.endDate || e.endDate < dateStr) return;
     if (titleQuery && e.title && !e.title.includes(titleQuery)) return;
@@ -1093,15 +1107,11 @@ async function replyBindingStatus(client, ev) {
   const monthStart = todayStr.slice(0, 8) + '01';
   for (const uid of uids) {
     const roles = await getRoleSettings(uid);
-    const eventsSnap = await db()
-      .collection('artifacts').doc(APP_ID)
-      .collection('users').doc(uid)
-      .collection('bibi_events')
-      .where('startDate', '>=', monthStart)
-      .get();
+    // 只要件數，用 count() 問就好，不用把行程讀出來 (每 1000 筆才算 1 次讀取)
+    const countSnap = await eventsCol(uid).where('startDate', '>=', monthStart).count().get();
     lines.push(`📋 UID：${uid.substring(0, 8)}…`);
     lines.push(`👥 ${roles.role1 || '我'} ／ ${roles.role2 || '夥伴'}`);
-    lines.push(`📊 本月事件：${eventsSnap.size} 件`);
+    lines.push(`📊 本月事件：${countSnap.data().count} 件`);
     lines.push('');
   }
   lines.push(`想要解除請傳：解除綁定`);
@@ -1431,8 +1441,8 @@ async function replyCountdown(client, ev, query) {
   const todayStr = formatDateTW(new Date());
   const matches = [];
   for (const uid of uids) {
-    const snap = await db().collection('artifacts').doc(APP_ID)
-      .collection('users').doc(uid).collection('bibi_events').get();
+    // 只找今天以後開始的，過去的行程不用讀
+    const snap = await eventsCol(uid).where('startDate', '>=', todayStr).get();
     snap.forEach((d) => {
       const e = d.data();
       if (e.title && e.title.includes(query) && e.startDate >= todayStr) {
@@ -1472,9 +1482,7 @@ async function replyRemainingToday(client, ev) {
   const uidRoles = {};
   for (const uid of uids) {
     uidRoles[uid] = await getRoleSettings(uid);
-    const snap = await db().collection('artifacts').doc(APP_ID)
-      .collection('users').doc(uid).collection('bibi_events')
-      .where('startDate', '<=', todayStr).get();
+    const snap = await loadEventsInRange(uid, todayStr, todayStr);
     snap.forEach((d) => {
       const e = d.data();
       if (!e.endDate || e.endDate < todayStr) return;
@@ -1522,9 +1530,7 @@ async function replyMonthlyStats(client, ev) {
   const uidRoles = {};
   for (const uid of uids) {
     uidRoles[uid] = await getRoleSettings(uid);
-    const snap = await db().collection('artifacts').doc(APP_ID)
-      .collection('users').doc(uid).collection('bibi_events')
-      .where('startDate', '<=', monthEnd).get();
+    const snap = await loadEventsInRange(uid, monthStart, monthEnd);
     snap.forEach((d) => {
       const e = d.data();
       if (!e.endDate || e.endDate < monthStart) return;
@@ -1578,9 +1584,7 @@ async function replyConflicts(client, ev) {
   const uidRoles = {};
   for (const uid of uids) {
     uidRoles[uid] = await getRoleSettings(uid);
-    const snap = await db().collection('artifacts').doc(APP_ID)
-      .collection('users').doc(uid).collection('bibi_events')
-      .where('startDate', '<=', horizonStr).get();
+    const snap = await loadEventsInRange(uid, todayStr, horizonStr);
     snap.forEach((d) => {
       const e = d.data();
       if (!e.endDate || e.endDate < todayStr) return;
@@ -1709,8 +1713,8 @@ async function replyTitleFilteredList(client, ev, keywords, displayName) {
   const uidRoles = {};
   for (const uid of uids) {
     uidRoles[uid] = await getRoleSettings(uid);
-    const snap = await db().collection('artifacts').doc(APP_ID)
-      .collection('users').doc(uid).collection('bibi_events').get();
+    // 只列今天以後還沒結束的，早就結束的行程不用讀
+    const snap = await loadEventsEndingFrom(uid, todayStr);
     snap.forEach((d) => {
       const e = d.data();
       if (!e.endDate || e.endDate < todayStr) return;
@@ -1760,9 +1764,7 @@ async function replyFreeSlots(client, ev, scope = 'tomorrow') {
   const eventsByDate = {};
   for (const ds of targetDates) eventsByDate[ds] = [];
   for (const uid of uids) {
-    const snap = await db().collection('artifacts').doc(APP_ID)
-      .collection('users').doc(uid).collection('bibi_events')
-      .where('startDate', '<=', targetDates[targetDates.length - 1]).get();
+    const snap = await loadEventsInRange(uid, targetDates[0], targetDates[targetDates.length - 1]);
     snap.forEach((d) => {
       const e = d.data();
       for (const ds of targetDates) {
@@ -2975,9 +2977,7 @@ const aiToolHandlers = {
   async get_events({ startDate, endDate }, ctx) {
     const results = [];
     for (const uid of ctx.uids) {
-      const snap = await db().collection('artifacts').doc(APP_ID)
-        .collection('users').doc(uid).collection('bibi_events')
-        .where('startDate', '<=', endDate).get();
+      const snap = await loadEventsInRange(uid, startDate, endDate);
       const roles = ctx.uidRoles[uid] || {};
       snap.forEach((d) => {
         const e = d.data();
@@ -3613,8 +3613,10 @@ async function findOneEventByQuery(uids, titleQuery, dateStr = null) {
   const todayStr = formatDateTW(new Date());
   const matches = [];
   for (const uid of uids) {
-    const snap = await db().collection('artifacts').doc(APP_ID)
-      .collection('users').doc(uid).collection('bibi_events').get();
+    // 有指定日期：只讀那一天有的行程；沒指定：只讀今天以後還沒結束的。不用把整本讀出來
+    const snap = dateStr
+      ? await loadEventsInRange(uid, dateStr, dateStr)
+      : await loadEventsEndingFrom(uid, todayStr);
     snap.forEach((d) => {
       const e = d.data();
       if (!e.title || !e.title.includes(titleQuery)) return;
@@ -3925,17 +3927,12 @@ async function tryDeleteEvent(client, ev, text) {
     return;
   }
 
-  // 撈出 startDate <= 目標日的事件，再過濾 endDate >= 目標日，
+  // 撈出目標日當天有的事件 (startDate <= 目標日、endDate >= 目標日)，
   // 然後比對 title 包含關鍵字
   const dateStr = dateToken.date;
-  const eventsSnap = await db()
-    .collection('artifacts').doc(APP_ID)
-    .collection('users').doc(targetUid)
-    .collection('bibi_events')
-    .where('startDate', '<=', dateStr)
-    .get();
+  const eventDocs = await loadEventsInRange(targetUid, dateStr, dateStr);
   const matches = [];
-  eventsSnap.forEach((d) => {
+  eventDocs.forEach((d) => {
     const e = d.data();
     if (!e.endDate || e.endDate < dateStr) return;
     if (e.title && e.title.includes(titleQuery)) {
@@ -4007,13 +4004,8 @@ async function replyAgenda(client, ev, range) {
   const uidRoles = {};
   for (const uid of uids) {
     uidRoles[uid] = await getRoleSettings(uid);
-    const eventsSnap = await db()
-      .collection('artifacts').doc(APP_ID)
-      .collection('users').doc(uid)
-      .collection('bibi_events')
-      .where('startDate', '<=', rangeEndStr)
-      .get();
-    eventsSnap.forEach((doc) => {
+    const eventDocs = await loadEventsInRange(uid, rangeStartStr, rangeEndStr);
+    eventDocs.forEach((doc) => {
       const e = doc.data();
       if (!e.endDate || e.endDate < rangeStartStr) return;
       if (range.filterType && e.eventType !== range.filterType) return;
@@ -4218,12 +4210,7 @@ async function replyMonthCalendar(client, ev, y, mo) {
 
   const eventsByDate = {};
   for (const uid of uids) {
-    const snap = await db()
-      .collection('artifacts').doc(APP_ID)
-      .collection('users').doc(uid)
-      .collection('bibi_events')
-      .where('startDate', '<=', monthEnd)
-      .get();
+    const snap = await loadEventsInRange(uid, monthStart, monthEnd);
     snap.forEach((doc) => {
       const e = doc.data();
       if (!e.endDate || e.endDate < monthStart) return;
@@ -5868,16 +5855,12 @@ exports.dailyMorningSummary = onSchedule(
         const lineUserIds = doc.data()?.lineUserIds || [];
         if (lineUserIds.length === 0) continue;
 
-        const eventsSnap = await db()
-          .collection('artifacts').doc(APP_ID)
-          .collection('users').doc(uid)
-          .collection('bibi_events')
-          .where('startDate', '<=', today)
-          .get();
+        // 只讀今天有的行程，不把以前的全部讀一遍 (每天早上每本行事曆都會跑一次)
+        const eventDocs = await loadEventsInRange(uid, today, today);
 
         const roles = await getRoleSettings(uid);
         const dayEvents = [];
-        eventsSnap.forEach((d) => {
+        eventDocs.forEach((d) => {
           const e = d.data();
           if (!e.endDate || e.endDate < today) return; // 已結束的略過
           dayEvents.push({ ...e, _uid: uid });
@@ -6002,12 +5985,7 @@ exports.weeklySundayPreview = onSchedule(
         const lineUserIds = settingDoc.data()?.lineUserIds || [];
         if (lineUserIds.length === 0) continue;
 
-        const eventsSnap = await db()
-          .collection('artifacts').doc(APP_ID)
-          .collection('users').doc(uid)
-          .collection('bibi_events')
-          .where('startDate', '<=', nextSundayStr)
-          .get();
+        const eventDocs = await loadEventsInRange(uid, nextMondayStr, nextSundayStr);
 
         const roles = await getRoleSettings(uid);
 
@@ -6016,7 +5994,7 @@ exports.weeklySundayPreview = onSchedule(
         for (let i = 0; i < 7; i++) {
           byDate[addDaysStr(nextMondayStr, i)] = [];
         }
-        eventsSnap.forEach((d) => {
+        eventDocs.forEach((d) => {
           const e = d.data();
           if (!e.endDate || e.endDate < nextMondayStr) return;
           for (const dateStr of Object.keys(byDate)) {
@@ -6112,9 +6090,7 @@ exports.exportIcal = onRequest(
       const rangeStart = startStr || addDaysStr(todayStr, -ICAL_PAST_DAYS);
       const rangeEnd = days ? addDaysStr(rangeStart, days) : addDaysStr(todayStr, ICAL_FUTURE_DAYS);
       // 只讀跟範圍有重疊的行程，不把幾年前的也讀一遍 (每小時都有人來讀，讀取量要省)：見 ical-events.js
-      const events = await loadIcalEvents(
-        db().collection('artifacts').doc(APP_ID).collection('users').doc(uid).collection('bibi_events'),
-        rangeStart, rangeEnd);
+      const events = await loadIcalEvents(eventsCol(uid), rangeStart, rangeEnd);
       const roles = await getRoleSettings(uid);
       const ics = buildICS(events, { ownerLabelOf: (e) => computeOwnerLabel(e.eventType, roles) });
       res.set('Content-Type', 'text/calendar; charset=utf-8');

@@ -1,4 +1,4 @@
-// 測試用的假 Firestore collection：只做 ical-events.js 用到的那幾種查詢，並且記下「讀了幾筆」。
+// 測試用的假 Firestore collection：只做 event-range.js 用到的那幾種查詢，並且記下「讀了幾筆」。
 // 行為照 Firestore 的規則 (已經拿本機的 Firestore 模擬器逐項比對過)：
 //   - where(欄位, 比較, 字串)：只比對「有這個欄位、而且是字串」的文件；沒有欄位、null、數字都不算
 //   - 結果照那個欄位由小到大排，一樣的再照文件 ID 排 (都是 UTF-8 位元組順序)
@@ -16,7 +16,8 @@ const OPS = {
 };
 
 // docs：{ 文件ID: 行程資料 }
-// opts.fail：(名稱) => 要不要讓這個動作出錯。名稱是 'count'、'count:endDate'、'get:endDate'、'get:startDate'
+// opts.fail：(名稱) => 要不要讓這個動作出錯。
+//   名稱是 'count'、'count:endDate'、'count:startDate'、'get' (整本)、'get:endDate'、'get:startDate'
 function fakeCollection(docs, opts = {}) {
   const stats = { reads: 0, queries: [] };
   const fail = opts.fail || (() => false);
@@ -57,7 +58,7 @@ function fakeCollection(docs, opts = {}) {
       const cost = Math.max(1, hit.length);
       stats.reads += cost;
       stats.queries.push({ name, cost });
-      const snaps = hit.map((r) => ({ id: r.id, data: () => ({ ...r.data }) }));
+      const snaps = hit.map((r) => ({ id: r.id, ref: { id: r.id }, data: () => ({ ...r.data }) }));
       return { size: snaps.length, docs: snaps, forEach: (fn) => snaps.forEach(fn) };
     },
   });
